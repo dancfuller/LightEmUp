@@ -126,6 +126,65 @@ function PowerRecoveryCard({ settings, onChange, isMobile }) {
   );
 }
 
+// ─── Settings → Leave it when someone else changes it (v3.71.0) ──────────────
+// After LightEmUp sets a room's Hue lights it reads them back a few times and
+// re-sends any that didn't take. The bridge can't say WHO changed a light, so an
+// Alexa "turn the bedroom lights off" right after the sunset schedule read as a
+// missed command and got switched back on (backend `_hue_leave_alone`). On here
+// = a change that reached every light in the room is left alone; a partial miss
+// is still fixed. Only rooms with Hue lights are listed: Govee is checked within
+// seconds, too fast to meet a person.
+function LeaveChangesCard({ rooms, value, onChange, isMobile }) {
+  const names = Object.keys(rooms || {})
+    .filter(r => ((rooms[r] || {}).hue_light_ids || []).length > 0)
+    .sort((a, b) => a.localeCompare(b));
+  return (
+    <div style={{ background: "#1e293b", borderRadius: 16, padding: isMobile ? 16 : 20, border: "1px solid #334155", marginBottom: 16 }}>
+      <h3 style={{ fontSize: 15, fontWeight: 600, color: "#e2e8f0", margin: 0, marginBottom: 6 }}>Leave It When Someone Else Changes It</h3>
+      <div style={{ fontSize: 12, color: "#64748b", marginBottom: 12, lineHeight: 1.5 }}>
+        After LightEmUp sets a room, it checks its Hue lights a few times over the next few minutes and
+        re-sends to any that didn't take. The Hue bridge can't tell it who changed a light, so turning a room
+        off with Alexa, Google or the Hue app right after a schedule can look like a missed command, and the
+        lights come back on. Turn this on for a room and a change that reaches <strong style={{ color: "#94a3b8" }}>every</strong> light
+        in it is left alone. A light that alone missed the command is still fixed.
+        <div style={{ marginTop: 6 }}>
+          In every room, LightEmUp re-sends at most once to a room someone keeps changing back.
+        </div>
+      </div>
+      {names.length === 0 ? (
+        <div style={{ fontSize: 12, color: "#64748b" }}>No rooms with Hue lights yet.</div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {names.map(r => {
+            const on = !!(value || {})[r];
+            const count = ((rooms[r] || {}).hue_light_ids || []).length;
+            return (
+              <div key={r} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+                                    padding: "8px 10px", borderRadius: 10, background: "#0f172a",
+                                    border: `1px solid ${on ? "rgba(99,102,241,0.5)" : "#1e293b"}` }}>
+                <span style={{ flex: "1 1 140px", fontSize: 13, fontWeight: 600, color: "#e2e8f0" }}>
+                  {r}
+                  <span style={{ fontSize: 11, fontWeight: 500, color: "#64748b", marginLeft: 6 }}>
+                    {count} Hue light{count === 1 ? "" : "s"}
+                  </span>
+                </span>
+                <button onClick={() => onChange(r, !on)}
+                  aria-pressed={on}
+                  title={on ? "On: a change to every light here is left alone" : "Off: every light that differs is re-sent"}
+                  style={{
+                    padding: "6px 14px", borderRadius: 8, border: "none", cursor: "pointer",
+                    fontSize: 12, fontWeight: 700, minWidth: 56,
+                    background: on ? "#6366f1" : "#334155", color: on ? "#fff" : "#94a3b8",
+                  }}>{on ? "On" : "Off"}</button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Govee status check (v3.65.0) ────────────────────────────────────────────
 // Settings → Govee Devices: how often the Pi re-reads every Govee light in the
 // background, so a room Alexa or Google Home switched shows right the moment the
@@ -479,6 +538,8 @@ function App() {
   // backend owns the rule (looks skip them; power and schedules don't; the room
   // going off clears them) — this is only the display copy.
   const [roomExcluded, setRoomExcluded] = useState({});
+  // Rooms whose Hue re-checks leave a change to every light alone (v3.71.0).
+  const [roomLeaveChanges, setRoomLeaveChanges] = useState({});
   // Whether each room STILL looks like that. LightEmUp isn't the only controller
   // (Hue app, Govee app, Google Home routines), so the record can go stale; the
   // backend proves divergence where it can and says "unknown" where it can't.
@@ -670,6 +731,7 @@ function App() {
       setRoomColorState(cfg.room_color_state || {});
       setRoomLastApplied(cfg.room_last_applied || {});
       setRoomExcluded(cfg.room_excluded || {});
+      setRoomLeaveChanges(cfg.room_leave_changes || {});
       setCtCorrection(cfg.ct_correction || {});
       setCtRgb(cfg.ct_rgb || {});
       setColorCalibrated(cfg.govee_color_calibrated || {});
@@ -950,6 +1012,21 @@ function App() {
       await api("/power-recovery", { method: "POST", body: JSON.stringify(patch) });
     } catch (e) {
       console.warn("Failed to save power recovery settings:", e);
+    }
+  }, []);
+
+  const updateLeaveChanges = useCallback(async (roomName, enabled) => {
+    trackUse("act", { s: "settings", a: "leave-changes", room: roomName, detail: { on: enabled } });
+    setRoomLeaveChanges(prev => {
+      const next = { ...prev };
+      if (enabled) next[roomName] = true; else delete next[roomName];
+      return next;
+    });
+    try {
+      await api("/rooms/leave-changes", { method: "POST",
+        body: JSON.stringify({ room_name: roomName, enabled }) });
+    } catch (e) {
+      console.warn("Failed to save leave-changes:", e);
     }
   }, []);
 
@@ -2250,6 +2327,7 @@ function App() {
             <AskCard isMobile={isMobile} onKeyChanged={() => loadAll()} />
             <ExpressCard rooms={rooms} zones={zones} isMobile={isMobile} />
             <PowerRecoveryCard settings={powerRecovery} onChange={updatePowerRecovery} isMobile={isMobile} />
+            <LeaveChangesCard rooms={rooms} value={roomLeaveChanges} onChange={updateLeaveChanges} isMobile={isMobile} />
 
             <LocationCard location={location} onChange={updateLocation} isMobile={isMobile} />
 

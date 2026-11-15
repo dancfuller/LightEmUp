@@ -402,6 +402,11 @@ All endpoints are under `/api/`. Key groups:
   (v3.59.0, config key `room_excluded`): its looks (scenes, whites, colors, the room
   level, zones, light shows) leave them alone; power and **schedules** still reach
   them; turning the room off clears them. See `backend/CLAUDE.md` "Excluded lights"
+- `/api/rooms/leave-changes` — a room's "Leave it when someone else changes it" (v3.71.0,
+  config key `room_leave_changes`, Settings card under Power Recovery): the Hue re-checks
+  don't reverse a change that reached every light of the room (Alexa, Google, the Hue
+  app); a partial miss is still re-sent. In every room, a check re-sends at most once to
+  lights changed back again. See `backend/CLAUDE.md` "The re-checks must not fight a person"
 - `/api/rooms/white` — set a whole room to a white temperature (the Soft White /
   Cool White header buttons). Same `_apply_room_white` the scheduler uses, so a
   scheduled 2700K and a button press are one code path (v3.43.0)

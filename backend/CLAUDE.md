@@ -389,6 +389,35 @@ coroutine gets its own context copy) and normal concurrent UI requests are unaff
 **When you add a new bulk Hue path, collect `res["state"]`, set `_in_bulk_hue`, and hand the
 batch to `schedule_hue_verify`.**
 
+## The re-checks must not fight a person (v3.71.0)
+Bedroom, Saturday 2026-11-14: "Bedroom on at Sunset" fired at 16:44:01, a nap turned both
+lights off by Alexa within seconds, and the 8s check re-sent "on" (three times). Off again,
+and the 150s check re-sent it again. Sunday Nov 9 the same, and on Nov 2 a voice dim was
+put back to 100%. **The bridge never says who changed a light**, so a voice off and a
+dropped "on" read identically. The whole-set rule ("every light changed ⇒ a person")
+needs three lights because a two-light set can really miss in full (Front Door,
+2026-09-02), so a two-light bedroom always lost. In six weeks of logs every bedroom
+re-send hit both lights together: all fights, no real misses. `_hue_leave_alone`, called
+from `_hue_verify_repair` before the three-or-more rule, adds two rules:
+- **Per room, "Leave it when someone else changes it"** (config `room_leave_changes`,
+  room → True, Settings card under Power Recovery, `POST /api/rooms/leave-changes`).
+  When every light of that room the check can judge disagrees, none is re-sent,
+  including one the bridge has lost for a minute (Marie Side drops many times a day).
+  A partial miss is still repaired. If no light can be judged (all lost), they're
+  re-sent as before. The cost, stated in the card: a room that misses a command in
+  full stays as it is.
+- **Don't fight twice, every room.** `_hue_resent` remembers each re-send keyed by
+  (light id, its write count when the command was made): every check of one command
+  carries that count and a re-send doesn't advance it (`hue_repair_scope`), so a new
+  command starts fresh. When every judged light disagrees AND all were already re-sent
+  for this command, it was changed back after the re-send: left alone. A partial miss
+  is never covered by this, so the stubborn Innr bulbs in a big room are still re-sent
+  on every pass. Memory only, entries kept 10 minutes.
+- Govee is unaffected: its power check runs within 3s, too fast to meet a person, and
+  the 5-minute status check only logs.
+- `grep "changed since it was set\|changed back again"` shows each time either rule held
+  back.
+
 ## A room off that missed four bulbs — spacing and repeats (v3.60.4)
 2026-10-08 02:15, Living Room off: lights 17, 19, 22 and 16 stayed on. The log:
 - the off went to all nine bulbs **inside one second** (the bridge's ~10/s ceiling);

@@ -1591,6 +1591,15 @@ The map was unusable crammed into the ~416px controls drawer (`ControlSurface`).
   `RoomSection`. App threads the map props (control/favorites/segment/layout/fixture
   handlers) through `RoomAssignment` → `RoomCard`.
 
+## Settings → Leave It When Someone Else Changes It (app.js `LeaveChangesCard`, v3.71.0)
+Under Power Recovery. One On/Off per room that has Hue lights (Govee is never checked
+late enough to meet a person, so a Govee-only room has nothing to set). `roomLeaveChanges`
+loads from `cfg.room_leave_changes`; `updateLeaveChanges` is optimistic and POSTs
+`/api/rooms/leave-changes`. The card's copy says the trade plainly: the lights' change is
+kept, at the cost of a room that misses a command in full staying that way. The rule
+lives on the Pi (`_hue_leave_alone`); see `backend/CLAUDE.md`. Verified with the POST
+blocked (`tools/preview/_shoot_leave.mjs`, scratch) at 390 and 1440px.
+
 ## Settings → Power Recovery (app.js `PowerRecoveryCard`, v3.3.0)
 A Settings-tab card choosing how a fresh boot after a power outage treats the lights:
 three radio-style mode cards (`resume_unless_night` default / `resume_always` / `off`)

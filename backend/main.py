@@ -219,6 +219,10 @@ DEFAULT_CONFIG = {
     "lightshow_segments_reset": False,
     # One-shot marker for migrate_lightshow_whole (v3.62.0), not a setting.
     "lightshow_segmented_whole": False,
+    "room_leave_changes": {},    # room name → True: "Leave it when someone else changes
+                                 # it" (v3.71.0). The Hue re-checks don't reverse a change
+                                 # that reached EVERY light of the room (Alexa, Google,
+                                 # the Hue app); a partial miss is still re-sent.
     "room_excluded": {},         # room name → device keys EXCLUDED from that room's
                                  # whole-room looks (v3.59.0): scenes, whites, colors,
                                  # the room level, zones and light shows skip them;
@@ -5301,6 +5305,70 @@ async def _hue_repeat_power(ip: str, username: str, states: dict, since: Optiona
         pass
 
 
+# Which commands a check has already re-sent, so a later check of the SAME
+# command can see that the room was changed back again (v3.71.0). Keyed by
+# (light id, its write count when the command was made): every check of one
+# command carries the same count, and a re-send doesn't advance it
+# (hue_repair_scope). Memory only; entries go after HUE_RESENT_KEEP_S.
+_hue_resent: dict = {}
+HUE_RESENT_KEEP_S = 600
+
+
+def _hue_note_resent(lid: str, since: Optional[dict]):
+    if not since or lid not in since:
+        return
+    now = time.monotonic()
+    for k in [k for k, t in _hue_resent.items() if now - t > HUE_RESENT_KEEP_S]:
+        del _hue_resent[k]
+    _hue_resent[(lid, since[lid])] = now
+
+
+def _hue_leave_alone(live: dict, repaired: list, unreachable: list, judged: int,
+                     since: Optional[dict]):
+    """The two rules that keep a check from fighting a person (v3.71.0). Returns
+    (repaired, unreachable, judged) with what may still be re-sent, plus why
+    anything was dropped, or None for "leave the whole set".
+
+    The bridge never says who changed a light, so an Alexa "off" and a dropped
+    "on" read the same. Bedroom, 2026-11-14: the sunset schedule turned both
+    lights on, a nap turned them off by voice at once, and the 8s and 150s
+    checks each switched them back on. The whole-set rule below needs three
+    lights, because two can genuinely both miss (Front Door, 2026-09-02).
+
+    1. A room set to "Leave it when someone else changes it"
+       (`room_leave_changes`): when every light of that room this check can
+       judge disagrees, none of them is re-sent, including one the bridge has
+       lost for a minute. A partial miss is still repaired.
+    2. Don't fight twice, in every room: when every light judged disagrees AND
+       a check has already re-sent this command to all of them, it was changed
+       back after the re-send, so it's a person. Partial misses are untouched,
+       so a stubborn bulb or two in a big room is still re-sent each pass."""
+    wrong = {lid for lid, _ in repaired}
+    unreach = set(unreachable)
+    leave_rooms = {r for r, on in (config.get("room_leave_changes", {}) or {}).items() if on}
+    dropped = set()
+    for room_name in leave_rooms:
+        members = {str(x) for x in (config.get("rooms", {}).get(room_name) or {})
+                   .get("hue_light_ids", [])} & set(live)
+        judged_here = members - unreach
+        if judged_here and judged_here <= wrong:
+            log.info("Hue verify: every light in %s changed since it was set — leaving "
+                     "it, as that room is set to (%s)", room_name,
+                     ", ".join(sorted(judged_here)))
+            dropped |= members
+    if dropped:
+        judged -= len((wrong - unreach) & dropped)
+        repaired = [(lid, why) for lid, why in repaired if lid not in dropped]
+        unreachable = [lid for lid in unreachable if lid not in dropped]
+    if repaired and len(repaired) == judged and since and all(
+            lid in since and (lid, since[lid]) in _hue_resent for lid, _ in repaired):
+        log.info("Hue verify: %s changed back again after a re-send — treating it as "
+                 "a deliberate change and not reversing it again",
+                 ", ".join(sorted(lid for lid, _ in repaired)))
+        return None
+    return repaired, unreachable, judged
+
+
 async def _hue_verify_repair(expectations: dict, compare_color: bool = False,
                              since: Optional[dict] = None):
     """expectations: {light_id: state_dict_as_sent}. Re-sends to any light whose
@@ -5433,6 +5501,11 @@ async def _hue_verify_repair(expectations: dict, compare_color: bool = False,
         # stayed dark, the other sat at brightness 2. For two lights, "all wrong"
         # is a real failure mode here, and it is the one these checks were built
         # to repair. No larger set has ever missed in full; the worst was 5 of 9.
+        kept = _hue_leave_alone(live, repaired, unreachable, judged, since)
+        if kept is None:
+            return
+        repaired, unreachable, judged = kept
+
         if judged >= 3 and len(repaired) == judged:
             log.info("Hue verify: all %d light(s) changed since they were set — treating it as "
                      "a deliberate change (voice or another app) and not reversing it", judged)
@@ -5452,6 +5525,7 @@ async def _hue_verify_repair(expectations: dict, compare_color: bool = False,
                          "leaving it", light_id)
                 continue
             log.info("Hue verify: light %s didn't take (%s) — re-sending", light_id, why)
+            _hue_note_resent(str(light_id), since)
             record_repair(f"hue:{light_id}",
                           _device_label(f"hue:{light_id}", f"Light {light_id}"), why)
             try:
@@ -5877,7 +5951,7 @@ async def delete_room(room_name: str):
     if removed:
         del config["rooms"][room_name]
     for key in ("room_layouts", "room_color_state", "lightning_scenes", "room_presets",
-                "room_last_applied", "lightshows", "room_excluded"):
+                "room_last_applied", "lightshows", "room_excluded", "room_leave_changes"):
         d = config.get(key)
         if isinstance(d, dict) and room_name in d:
             del d[room_name]
@@ -8392,6 +8466,7 @@ async def get_config():
         "favorite_lights": config.get("favorite_lights", []),
         "lightshows": config.get("lightshows", {}),
         "room_excluded": config.get("room_excluded", {}),   # v3.59.0
+        "room_leave_changes": config.get("room_leave_changes", {}),   # v3.71.0
     }
 
 
@@ -8488,6 +8563,7 @@ _SETTING_LABELS = {
     "govee_status_refresh_min": "Govee status check",
     "location": "Location (for sunrise/sunset)",
     "power_recovery": "Power-outage recovery",
+    "room_leave_changes": "Rooms left alone when someone else changes them",
     "lightning_scenes": "Saved lightning scenes",
     "room_color_state": "Saved room scenes",
     "room_presets": "Room presets",
@@ -8523,6 +8599,9 @@ def _render_setting(key: str, value):
         if isinstance(value, dict) and value.get("lat") is not None:
             return f"{value['lat']:.3f}, {value['lng']:.3f}"
         return "not set"
+    if key == "room_leave_changes":
+        names = sorted(r for r, on in (value or {}).items() if on)
+        return ", ".join(names) if names else "none"
     if key == "power_recovery":
         mode = (value or {}).get("mode") or "resume_unless_night"
         return {"resume_unless_night": "Resume unless overnight",
@@ -8899,6 +8978,31 @@ async def set_ui_prefs(req: UiPrefsRequest):
     save_config(config)
     publish_event("config")
     return {"success": True, "ui_prefs": config["ui_prefs"]}
+
+
+# ─── "Leave it when someone else changes it" (v3.71.0) ──────────────────────
+
+class RoomLeaveChangesRequest(BaseModel):
+    room_name: str
+    enabled: bool
+
+
+@app.post("/api/rooms/leave-changes")
+async def set_room_leave_changes(req: RoomLeaveChangesRequest):
+    """Per room: may the Hue re-checks reverse a change that reached every light
+    of the room? See _hue_leave_alone for exactly what On changes."""
+    if req.room_name not in config.get("rooms", {}):
+        raise HTTPException(404, f"Room '{req.room_name}' not found")
+    store = config.setdefault("room_leave_changes", {})
+    if req.enabled:
+        store[req.room_name] = True
+    else:
+        store.pop(req.room_name, None)
+    log.info("Leave it when someone else changes it: %s for %s",
+             "on" if req.enabled else "off", req.room_name)
+    save_config(config)
+    publish_event("config")
+    return {"success": True, "room_leave_changes": store}
 
 
 # ─── Power-recovery settings ────────────────────────────────────────────────
@@ -9575,7 +9679,8 @@ async def rename_room(req: RoomRenameRequest):
 
     # Move the key in every room-name-keyed sidecar dict.
     for key in ("rooms", "room_layouts", "room_color_state", "lightning_scenes",
-                "room_presets", "room_last_applied", "lightshows", "room_excluded"):
+                "room_presets", "room_last_applied", "lightshows", "room_excluded",
+                "room_leave_changes"):
         d = config.get(key)
         if isinstance(d, dict) and old in d:
             d[new] = d.pop(old)
