@@ -1481,7 +1481,19 @@ supporting it would mean storing the Kasa account. `kasa.py` is the protocol onl
   any answer (`_kasa_remember`). Live power is read on every `GET /api/kasa/devices`
   (concurrent TCP reads; a silent switch costs 2s, so the page fetches it apart from
   its first paint). Name: nickname `kasa:<slug>`, else the switch's own alias.
-- Scratch test (19 checks, switches faked) + a read-only check against the real switch.
+- **First-class since v3.73.0**, everywhere Hue and Govee are tracked:
+  - `_kasa_status_check` runs on the Govee status check's interval (same loop): an
+    outside change (Alexa, the Kasa app) is logged as `Kasa status check: … on → off`
+    and published (`kasa` SSE event, open pages reload); a switch that stops answering
+    is logged once and again when it's back, with how long.
+  - A command that gets no answer is recorded in Delivery health (`unreachable`).
+  - `last_seen` (refreshed by any answer, at most daily) feeds `/api/devices/stale`,
+    so a switch gone 5+ days joins the "gone N days" badge; Settings offers Forget
+    (`DELETE /api/kasa/{slug}`: known devices, rooms, nickname, Favorites).
+  - Ask sees switches in rooms as lights (`kind: "kasa"`): on/off works, a color or
+    white means on (and says so), a level alone is refused. They're kept out of
+    Ask's palette, exclude and light show paths.
+- Scratch test (33 checks, switches faked) + a read-only check against the real switch.
 
 ## Device identify (flash to locate)
 `POST /api/identify` flashes one device so the user can physically find it.
@@ -1647,6 +1659,15 @@ for one room (or, for everything except `scene`, a zone).
   dropped once it isn't. One light never gets two entries. A `scope`d (one-light) payload
   is left alone. This covers all three replays: "Set here", scheduled scenes and Ask's
   put_back. `_room_status` likewise skips an `expect_hue` light that has left the room.
+- **One light, power only (v3.73.0).** An action may name `light` (a device key:
+  `hue:<id>`, `govee:<slug>`, `kasa:<slug>`) instead of a room or zone; it must be
+  `type: "power"` (`_validate_schedule_action` refuses anything else: looks are dealt
+  and recorded per room). `_fire_schedule` / `_fire_schedule_end` send it through
+  `_apply_light_power`, the light card's own paths (Hue self-verifies, Govee gets the
+  power verify, Kasa is acknowledged). It writes no "Now showing". Asked for so the
+  Christmas Tree, a switch that stays in Living Room, can run on its own timer.
+  `_schedule_target` includes `light`, so retargeting clears an armed end like a new
+  room does. The editor's "A light" lists every light in a room, by name.
 - `white`/`color` actions go through `_apply_room_white` / `_apply_room_color`, which
   reuse `control_hue_light`/`control_govee` and mirror the frontend's per-vendor split
   (Hue mireds + bri 1–254, Govee kelvin + bri 0–100).

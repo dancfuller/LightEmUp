@@ -449,6 +449,20 @@ function App() {
       .catch(e => console.warn("Kasa refresh failed:", e))
       .finally(() => { if (scan) setKasaScanning(false); });
   }, []);
+  // Forget a switch that's gone (v3.73.0): out of every room, nickname and
+  // Favorites. A re-scan brings it back if it's still on the network.
+  const forgetKasa = useCallback((slug) => {
+    trackUse("act", { s: "settings", a: "kasa-forget", key: `kasa:${slug}` });
+    setKasaDevices(prev => prev.filter(d => d.slug !== slug));
+    // The same removals the Pi makes, so the page agrees without a reload (the
+    // Pi's own config event carries this page's id and is ignored as an echo).
+    setRooms(prev => Object.fromEntries(Object.entries(prev).map(([n, r]) =>
+      [n, (r.kasa_devices || []).includes(slug)
+        ? { ...r, kasa_devices: r.kasa_devices.filter(s => s !== slug) } : r])));
+    setFavoriteLights(prev => prev.filter(k => k !== `kasa:${slug}`));
+    api(`/kasa/${slug}`, { method: "DELETE" })
+      .catch(e => console.error("Kasa forget error:", e));
+  }, []);
   const controlKasa = useCallback((dev, on) => {
     trackUse("act", { s: "light", a: on ? "on" : "off", key: `kasa:${dev.slug}` });
     setKasaDevices(prev => prev.map(d => d.slug === dev.slug ? { ...d, state: { ...d.state, on } } : d));
@@ -1411,6 +1425,7 @@ function App() {
     // The scan takes several seconds, so it runs in the background and the Govee
     // list updates when it lands; the spinner covers the quick part.
     rescanGovee();
+    refreshKasa(true);      // broadcast too: a moved or new Kasa switch (v3.73.0)
     try {
       await loadAll();
     } finally {
@@ -1674,6 +1689,20 @@ function App() {
     };
   };
 
+  // Every light in a room, by name, for a schedule aimed at one light (v3.73.0).
+  const scheduleLights = sortLightsByName([
+    ...hueLights, ...goveeDevices,
+    ...kasaDevices.filter(k => Object.values(rooms).some(r => (r.kasa_devices || []).includes(k.slug))),
+  ], nicknames)
+    .map(l => ({ key: deviceKey(l), name: getDeviceDisplayName(l, nicknames).nickname
+                 || getDeviceDisplayName(l, nicknames).friendlyName }))
+    .map(l => ({ ...l, room: Object.keys(rooms).find(r => {
+      const rm = rooms[r], [kind, id] = [l.key.split(":")[0], l.key.slice(l.key.indexOf(":") + 1)];
+      return kind === "hue" ? (rm.hue_light_ids || []).includes(id)
+        : kind === "govee" ? (rm.govee_devices || []).includes(id)
+        : (rm.kasa_devices || []).includes(id);
+    }) }))
+    .filter(l => l.room);
   // Kasa switches in some room: those are lights; the rest are Settings-only (v3.72.0).
   const kasaInRoom = new Set(Object.values(rooms).flatMap(r => r.kasa_devices || []));
   const unassignedHue = hueLights.filter(l => !Object.values(rooms).some(r => (r.hue_light_ids || []).includes(l.id)));
@@ -1684,6 +1713,7 @@ function App() {
   Object.entries(rooms).forEach(([rn, room]) => {
     (room.hue_light_ids || []).forEach(id => { deviceRoomMap[`hue:${id}`] = rn; });
     (room.govee_devices || []).forEach(slug => { deviceRoomMap[`govee:${slug}`] = rn; });
+    (room.kasa_devices || []).forEach(slug => { deviceRoomMap[`kasa:${slug}`] = rn; });
   });
 
   // ONE place that assembles a LightCard's props (v3.33.0). All Lights and the
@@ -1692,6 +1722,17 @@ function App() {
   // fall behind (the Govee segment context below is exactly the sort of thing a
   // copy would miss).
   const renderLightCard = (light) => {
+    // A Kasa switch (v3.73.0) is On/Off only: its own small card, same star.
+    if (light.type === "kasa") {
+      const key = `kasa:${light.slug}`;
+      return (
+        <KasaLightCard key={key} device={light}
+          nickname={nicknames?.[key]} onNicknameChange={updateNickname}
+          onControl={controlKasa}
+          isFavorite={favoriteLights.includes(key)}
+          onToggleFavorite={() => toggleFavoriteLight(key)} />
+      );
+    }
     if (light.type === "hue") {
       const key = `hue:${light.id}`;
       return (
@@ -1841,6 +1882,38 @@ function App() {
               </button>
             );
           })()}
+          {(() => {
+            // Kasa (v3.73.0), the same three states as Govee: every known switch
+            // answering (green), some silent (amber, with the count), none (red).
+            // Every switch the Pi knows counts, in a room or not: this is "is the
+            // hardware there?", not "is it a light?".
+            const known = kasaDevices.length;
+            if (!known && !kasaScanning) return null;
+            const found = kasaDevices.filter(k => k.responding !== false).length;
+            const missing = known - found;
+            const state = missing > 0 ? (found > 0 ? "missing" : "none") : "ok";
+            const pal = {
+              ok:      { bg: "rgba(74,222,128,0.15)",  fg: "#4ade80", glow: "0 0 6px #4ade80" },
+              missing: { bg: "rgba(251,191,36,0.18)",  fg: "#fbbf24", glow: "0 0 6px #fbbf24" },
+              none:    { bg: "rgba(248,113,113,0.15)", fg: "#f87171", glow: "none" },
+            }[state];
+            const silent = kasaDevices.filter(k => k.responding === false)
+              .map(k => nicknames?.[`kasa:${k.slug}`] || k.name);
+            return (
+              <button onClick={() => setActiveTab("settings")}
+                title={missing ? `${found} of ${known} Kasa switches answering — not answering: ${silent.join(", ")}`
+                               : `${found} Kasa switch${found === 1 ? "" : "es"} answering — open Settings`}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 6,
+                  padding: "4px 12px", borderRadius: 20, border: "none", cursor: "pointer",
+                  background: pal.bg, color: pal.fg, fontSize: 12, fontWeight: 600, letterSpacing: 0.5,
+                }}>
+                <span style={{ width: 7, height: 7, borderRadius: "50%", background: pal.fg, boxShadow: pal.glow,
+                               animation: state === "missing" ? "pulse 1.8s ease-in-out infinite" : "none" }} />
+                {missing ? `Kasa (${found}/${known})` : `Kasa (${found})`}
+              </button>
+            );
+          })()}
           {/* A THIRD state, distinct from "not responding" (v3.23.1). The Hue and
               Govee badges answer "is it online right now?", which flickers — a
               light on a flipped switch is missing every evening and back every
@@ -1957,9 +2030,10 @@ function App() {
           All Lights), so it costs nothing for anyone not using it. */}
       <FavoriteLightsBar
         favoriteKeys={favoriteLights}
-        hueLights={hueLights} goveeDevices={goveeDevices}
+        hueLights={hueLights} goveeDevices={goveeDevices} kasaDevices={kasaDevices}
         nicknames={nicknames} deviceRoomMap={deviceRoomMap}
         onControlHue={controlHueLight} onControlGovee={controlGoveeDevice}
+        onControlKasa={controlKasa}
         onToggleFavorite={toggleFavoriteLight}
         renderCard={renderLightCard}
         showEmptyHint={activeTab === "all lights"}
@@ -2073,6 +2147,7 @@ function App() {
                   onLightshowStep={stepLightshow}
                   kasaLights={kasaDevices.filter(k => (rooms[roomName]?.kasa_devices || []).includes(k.slug))}
                   onControlKasa={controlKasa}
+                  renderKasaCard={renderLightCard}
                 />
               );
             })}
@@ -2099,11 +2174,7 @@ function App() {
         {activeTab === "all lights" && (
           <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
             {sortLightsByName([...hueLights, ...goveeDevices, ...kasaDevices.filter(k => kasaInRoom.has(k.slug))], nicknames)
-              .map(l => l.type === "kasa" ? (
-                <KasaLightCard key={`kasa-${l.slug}`} device={l}
-                  nickname={nicknames?.[`kasa:${l.slug}`]} onNicknameChange={updateNickname}
-                  onControl={controlKasa} />
-              ) : renderLightCard(l))}
+              .map(l => renderLightCard(l))}
           </div>
         )}
 
@@ -2122,6 +2193,7 @@ function App() {
             pendingScene={pendingScheduleScene}
             onConsumePending={() => setPendingScheduleScene(null)}
             onNavigate={setActiveTab}
+            lights={scheduleLights}
           />
         )}
 
@@ -2338,7 +2410,10 @@ function App() {
                   <SettingsDeviceRow key={dk}
                     deviceKey={dk} nickname={nicknames?.[dk]} friendlyName={k.name}
                     statusColor={k.responding ? "#4ade80" : "#f87171"}
-                    statusLabel={k.responding ? null : "not responding"}
+                    statusLabel={k.responding ? null : (() => {
+                      const st = staleDevices.devices.find(d => d.key === dk);
+                      return st ? `gone ${st.days} days` : "not responding";
+                    })()}
                     flashBody={null} onNicknameChange={updateNickname} isMobile={isMobile}
                     extra={<>
                       <select value={roomOf} onChange={(e) => assignKasa(k.slug, e.target.value)}
@@ -2350,6 +2425,11 @@ function App() {
                       <button onClick={() => controlKasa(k, !on)} aria-pressed={on}
                         style={{ padding: "3px 10px", borderRadius: 6, border: "none", fontSize: 11, fontWeight: 700, minWidth: 42, cursor: "pointer",
                                  background: on ? "#6366f1" : "#334155", color: on ? "#fff" : "#94a3b8" }}>{on ? "On" : "Off"}</button>
+                      {!k.responding && (
+                        <button onClick={() => { if (confirm(`Forget "${nicknames?.[dk] || k.name}"? It leaves its room and Favorites. Re-scanning brings it back if it's still on the network.`)) forgetKasa(k.slug); }}
+                          title="Forget this switch"
+                          style={{ padding: "3px 8px", borderRadius: 6, border: "1px solid #7f1d1d", background: "transparent", color: "#f87171", fontSize: 12, fontWeight: 700, cursor: "pointer", lineHeight: 1 }}>×</button>
+                      )}
                     </>}
                   />
                 );

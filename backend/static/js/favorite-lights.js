@@ -43,11 +43,12 @@ function FavoriteLightRow({ light, deviceKey, roomName, nicknames, expanded, onT
   // A scene applied to this light takes 13+ seconds (Govee's cloud segment
   // limit), and this strip is where someone actually reaches the hexa — so it
   // has to report that, or the row looks inert while the light is mid-change.
-  const [sceneProgress] = useSceneProgress(light.type === "hue" ? null : deviceKey);
+  const [sceneProgress] = useSceneProgress(light.type === "govee" ? deviceKey : null);
   const isOn = light.state?.on ?? false;
   const isReachable = light.state?.reachable ?? true;
   const nickname = nicknames?.[deviceKey] || "";
-  const friendly = light.type === "hue"
+  const friendly = light.type === "kasa" ? (light.name || "Kasa switch")
+    : light.type === "hue"
     ? (light.product_name || light.name || light.model || `Light ${light.id}`)
     : (GOVEE_SKU_NAMES[light.sku] || light.name || light.sku || "Govee Device");
   const displayName = nickname || friendly;
@@ -120,8 +121,8 @@ function FavoriteLightRow({ light, deviceKey, roomName, nicknames, expanded, onT
   );
 }
 
-function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, nicknames, deviceRoomMap,
-                             onControlHue, onControlGovee, onToggleFavorite, renderCard,
+function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, kasaDevices = [], nicknames, deviceRoomMap,
+                             onControlHue, onControlGovee, onControlKasa, onToggleFavorite, renderCard,
                              showEmptyHint }) {
   const isMobile = useIsMobile();
   const [expandedKey, setExpandedKey] = useState(null);
@@ -131,6 +132,7 @@ function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, nicknames, d
   const byKey = {};
   hueLights.forEach(l => { byKey[`hue:${l.id}`] = l; });
   goveeDevices.forEach(d => { byKey[`govee:${goveeSlug(d)}`] = d; });
+  kasaDevices.forEach(k => { byKey[`kasa:${k.slug}`] = k; });   // v3.73.0
 
   const entries = (favoriteKeys || []).map(key => ({ key, light: byKey[key] }));
   const found = entries.filter(e => e.light);
@@ -159,6 +161,7 @@ function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, nicknames, d
 
   const control = (light, cmd) => {
     if (light.type === "hue") onControlHue(light, cmd);
+    else if (light.type === "kasa") { if (cmd.on !== undefined) onControlKasa?.(light, cmd.on); }
     else onControlGovee(light, cmd);
   };
   const setAll = (on) => {

@@ -296,7 +296,7 @@ function ControlSurface({ view, views, onView, onClose, roomName, isMobile, chil
   );
 }
 
-function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGovee, onControlRoom, favorites, onFavoritesChange, nicknames, onNicknameChange, lightningActive, onLightningStart, onLightningStop, segmentInfo, segmentState, onSegmentStateRefresh, deviceModes, onDeviceModeChange, onDeviceModesBulkChange, sceneAddress, onSceneAddressChange, unassignedDevices, onAssignDevices, onNavigate, segmentFillModes, onSegmentFillModeChange, onSegmentCountChange, roomLayouts, onLayoutChange, fixtures, onFixtureUpsert, onFixtureDelete, minSatEnabled, minSatPct, savedColorState, calibration, onOpenCalibration, onScheduleLook, lastApplied, lastStatus, onReapply, onRecheck, onRoomWhite, lightshow, lightshowPatterns, onLightshowSave, onLightshowStep, excluded = [], onToggleExclude, onReleaseExcluded, kasaLights = [], onControlKasa }) {
+function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGovee, onControlRoom, favorites, onFavoritesChange, nicknames, onNicknameChange, lightningActive, onLightningStart, onLightningStop, segmentInfo, segmentState, onSegmentStateRefresh, deviceModes, onDeviceModeChange, onDeviceModesBulkChange, sceneAddress, onSceneAddressChange, unassignedDevices, onAssignDevices, onNavigate, segmentFillModes, onSegmentFillModeChange, onSegmentCountChange, roomLayouts, onLayoutChange, fixtures, onFixtureUpsert, onFixtureDelete, minSatEnabled, minSatPct, savedColorState, calibration, onOpenCalibration, onScheduleLook, lastApplied, lastStatus, onReapply, onRecheck, onRoomWhite, lightshow, lightshowPatterns, onLightshowSave, onLightshowStep, excluded = [], onToggleExclude, onReleaseExcluded, kasaLights = [], onControlKasa, renderKasaCard }) {
   const isMobile = useIsMobile();
   const [collapsed, setCollapsed] = useState(true);
   // Single overlay surface state — replaces the old per-panel show* booleans.
@@ -962,7 +962,7 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
       {!collapsed && (
         <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(auto-fill, minmax(260px, 1fr))", gap: 12, marginTop: 18 }}>
           {sortLightsByName([...allLights, ...kasaLights], nicknames).map((light, i) => {
-            if (light.type === "kasa") return (
+            if (light.type === "kasa") return renderKasaCard ? renderKasaCard(light) : (
               <KasaLightCard key={`kasa-${light.slug}`} device={light}
                 nickname={nicknames?.[`kasa:${light.slug}`]} onNicknameChange={onNicknameChange}
                 onControl={onControlKasa} />

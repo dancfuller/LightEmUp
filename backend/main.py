@@ -3708,6 +3708,35 @@ def _zone_rooms(zone_name: str, sched_name: str) -> list[str]:
 _last_palette_pick: dict[str, str] = {}
 
 
+async def _apply_light_power(key: str, on: bool, why: str = "") -> bool:
+    """Switch ONE light on or off by its device key (v3.73.0): a schedule aimed at
+    a single light, e.g. the Christmas Tree without the rest of Living Room. The
+    same per-light paths as its card's toggle, so the verifies come with them."""
+    kind, _, ident = (key or "").partition(":")
+    if kind == "kasa":
+        return await _kasa_switch(ident, on, why)
+    if kind == "hue":
+        res = await control_hue_light(HueLightStateRequest(light_id=ident, on=on))
+        return bool(res.get("success"))
+    if kind == "govee":
+        ip = gv_ip_for_slug(ident)
+        if not ip:
+            log.warning("Scheduler: %s has no known address — not switched", key)
+            return False
+        await control_govee(GoveeCommandRequest(ip=ip, mac=ident, on=on))
+        schedule_govee_verify({ip: (on, None)})
+        return True
+    log.warning("Scheduler: unknown light %r", key)
+    return False
+
+
+def _light_label(key: str) -> str:
+    kind, _, ident = (key or "").partition(":")
+    if kind == "kasa":
+        return _kasa_name(ident)
+    return _device_label(key, key)
+
+
 async def _fire_schedule(sched: dict):
     """Execute a due schedule's action, reusing the normal control paths.
 
@@ -3720,6 +3749,14 @@ async def _fire_schedule(sched: dict):
     zone = action.get("zone")
     name = sched.get("name") or sched.get("id")
     log.info("Scheduler: firing %r (action=%s room=%s zone=%s)", name, atype, room, zone)
+    if action.get("light"):
+        # One light, power only (v3.73.0). No "Now showing": that's a room record.
+        try:
+            await _apply_light_power(action["light"], action.get("on") is not False,
+                                     f"schedule {name}")
+        except Exception:
+            log.exception("Scheduler: %r failed", name)
+        return
     try:
         if atype == "scene":
             payload = _freshen_scene_payload(action.get("payload") or {})
@@ -3936,6 +3973,12 @@ async def _fire_schedule_end(sched: dict):
     name = sched.get("name") or sched.get("id")
     zone, room = action.get("zone"), action.get("room")
     log.info("Scheduler: ending %r (room=%s zone=%s)", name, room, zone)
+    if action.get("light"):
+        try:
+            await _apply_light_power(action["light"], False, f"schedule {name} (end)")
+        except Exception:
+            log.exception("Scheduler: %r failed to end", name)
+        return
     try:
         targets = _zone_rooms(zone, name) if zone else ([room] if room else [])
         for target in targets:
@@ -4592,6 +4635,12 @@ async def _govee_status_loop():
             raise
         except Exception:
             log.exception("Govee status check failed")
+        try:
+            await _kasa_status_check()        # Kasa rides the same interval (v3.73.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Kasa status check failed")
 
 
 class GoveeStatusRefreshRequest(BaseModel):
@@ -5980,9 +6029,12 @@ def _kasa_remember(info: dict) -> bool:
            "model": info.get("model") or old.get("model", "")}
     _kasa_state[s] = bool(info.get("on"))
     changed = any(new[k] != old.get(k) for k in ("mac", "ip", "alias", "model"))
-    new["last_seen"] = _now_iso() if changed or not old.get("last_seen") else old["last_seen"]
+    # last_seen drives "gone N days" (v3.73.0). Refreshed at most daily, so a
+    # page load does not rewrite config.json for the sake of a timestamp.
+    stale_clock = not old.get("last_seen") or (_days_since(old.get("last_seen")) or 0) >= 1
+    new["last_seen"] = _now_iso() if (changed or stale_clock) else old["last_seen"]
     known[s] = new
-    return changed
+    return changed or stale_clock
 
 
 async def _kasa_rescan() -> list:
@@ -6007,7 +6059,46 @@ async def _kasa_switch(slug: str, on: bool, why: str = "") -> bool:
     else:
         log.warning("Kasa: %s did not answer — not switched %s%s", _kasa_name(slug),
                     "on" if on else "off", f" ({why})" if why else "")
+        record_repair(f"kasa:{slug}", _kasa_name(slug), "unreachable")   # Delivery health
     return ok
+
+
+_kasa_silent_since: dict = {}    # slug → when the status check first found it silent
+
+
+async def _kasa_status_check() -> dict:
+    """Read every known switch (v3.73.0), alongside the Govee status check: a
+    switch changed by Alexa, Google or the Kasa app shows on open pages, and a
+    switch that stops answering is logged once, then again when it's back."""
+    known = _kasa_known()
+    slugs = list(known)
+    states = await asyncio.gather(*[kasa.get_state(known[s]["ip"]) for s in slugs])
+    changed, save, notes = [], False, []
+    for s, st in zip(slugs, states):
+        name = _kasa_name(s)
+        if st is None:
+            if s not in _kasa_silent_since:
+                _kasa_silent_since[s] = time.time()
+                log.info("Kasa status check: %s stopped answering", name)
+                changed.append(name)
+            continue
+        before = _kasa_state.get(s)
+        save = _kasa_remember(st) or save
+        if s in _kasa_silent_since:
+            mins = round((time.time() - _kasa_silent_since.pop(s)) / 60)
+            log.info("Kasa status check: %s answering again after %d min, now %s",
+                     name, mins, "on" if st["on"] else "off")
+            changed.append(name)
+        elif before is not None and before != st["on"]:
+            notes.append(f"{name}: {'on' if before else 'off'} → {'on' if st['on'] else 'off'}")
+            changed.append(name)
+    if notes:
+        log.info("Kasa status check: %d changed outside LightEmUp (%s)", len(notes), ", ".join(notes))
+    if save:
+        schedule_save()
+    if changed:
+        publish_event("kasa")
+    return {"read": sum(1 for x in states if x), "changed": changed}
 
 
 async def _kasa_room_power(room_name: str, on: bool, why: str = "") -> None:
@@ -6051,6 +6142,30 @@ async def kasa_devices(scan: bool = False):
     if changed:
         schedule_save()
     return {"devices": out}
+
+
+@app.delete("/api/kasa/{slug}")
+async def kasa_forget(slug: str):
+    """Forget a switch (v3.73.0): out of known devices, every room, its nickname
+    and Favorites. A re-scan brings it back if it's still on the network."""
+    if slug not in _kasa_known():
+        raise HTTPException(404, "Unknown Kasa switch")
+    key = f"kasa:{slug}"
+    _kasa_known().pop(slug, None)
+    for room in (config.get("rooms") or {}).values():
+        if slug in (room.get("kasa_devices") or []):
+            room["kasa_devices"] = [x for x in room["kasa_devices"] if x != slug]
+            if not room["kasa_devices"]:
+                room.pop("kasa_devices")
+    (config.get("nicknames") or {}).pop(key, None)
+    if key in (config.get("favorite_lights") or []):
+        config["favorite_lights"] = [k for k in config["favorite_lights"] if k != key]
+    _kasa_state.pop(slug, None)
+    _kasa_silent_since.pop(slug, None)
+    log.info("Kasa: forgot %s", slug)
+    save_config(config)
+    publish_event("config")
+    return {"success": True}
 
 
 class KasaControlRequest(BaseModel):
@@ -7118,6 +7233,16 @@ async def get_stale_devices():
             out.append({"kind": "govee", "key": f"govee:{slug}", "mac": mac, "slug": slug,
                         "name": nicknames.get(f"govee:{slug}") or info.get("name") or info.get("sku") or slug,
                         "room": room_of.get(f"govee:{slug}"),
+                        "since": info.get("last_seen"), "days": days})
+
+    # Kasa (v3.73.0): last_seen is stamped by any answer, at most hourly.
+    for slug, info in (((config.get("known_devices") or {}).get("kasa")) or {}).items():
+        days = _days_since(info.get("last_seen"))
+        if days is not None and days >= STALE_MISSING_DAYS:
+            room = next((r for r, rm in (config.get("rooms") or {}).items()
+                         if slug in (rm.get("kasa_devices") or [])), None)
+            out.append({"kind": "kasa", "key": f"kasa:{slug}", "slug": slug,
+                        "name": _kasa_name(slug), "room": room,
                         "since": info.get("last_seen"), "days": days})
 
     out.sort(key=lambda d: -d["days"])
@@ -9202,11 +9327,18 @@ def _validate_schedule_action(action: dict):
     atype = action.get("type")
     if atype not in ("scene", "white", "color", "power", "palette", "colors"):
         raise HTTPException(400, f"unknown action type {atype!r}")
-    if action.get("zone"):
+    if action.get("light"):
+        # One light (v3.73.0): power only — a look is a room's (scenes, palettes,
+        # whites and colors are dealt and recorded per room).
+        if atype != "power":
+            raise HTTPException(400, "a single light can only be turned on or off")
+        if str(action["light"]).partition(":")[0] not in ("hue", "govee", "kasa"):
+            raise HTTPException(400, "unknown light")
+    elif action.get("zone"):
         if atype == "scene":
             raise HTTPException(400, "a scene can't target a zone — scenes are room-only")
     elif not action.get("room"):
-        raise HTTPException(400, "action needs a room or a zone")
+        raise HTTPException(400, "action needs a room, a zone or a light")
     if atype == "scene" and not action.get("payload"):
         raise HTTPException(400, "a scene action needs a captured payload")
     if atype == "palette":
@@ -9326,9 +9458,9 @@ async def get_schedules():
 
 
 def _schedule_target(action) -> tuple:
-    """(room, zone) an action drives — what a schedule's armed off will act on."""
+    """(room, zone, light) an action drives — what a schedule's armed off will act on."""
     action = action or {}
-    return (action.get("room"), action.get("zone"))
+    return (action.get("room"), action.get("zone"), action.get("light"))
 
 
 def _rearm_end_due(sched: dict) -> Optional[str]:
@@ -10073,6 +10205,10 @@ async def _ask_lights() -> list:
                         "ip": (info or {}).get("ip") or gv_ip_for_slug(slug),
                         "segmented": (gv_scene_address(slug, sku) == "segments"
                                       and gv_segment_count(slug, sku) > 1)})
+        for slug in room.get("kasa_devices") or []:          # v3.73.0: On/Off only
+            out.append({"key": f"kasa:{slug}", "name": _kasa_name(slug), "room": room_name,
+                        "kind": "kasa", "slug": slug, "on": bool(_kasa_state.get(slug)),
+                        "segmented": False})
     return out
 
 
@@ -10218,7 +10354,8 @@ async def _ask_apply_palette(targets: list, palette: Optional[str] = None,
         # Named lights only: each must be in one of the target rooms. The rest of
         # the room is left exactly as it is (a scoped apply, like the light card's
         # scene panel), so nothing is re-dealt and the room's record stays put.
-        catalog = [l for l in await _ask_lights() if l["room"] in rooms]
+        # A Kasa switch has no color to paint (v3.73.0).
+        catalog = [l for l in await _ask_lights() if l["room"] in rooms and l["kind"] != "kasa"]
         picked = [_ask_pick_light(catalog, n) for n in lights]
     if sum(1 for v in (palette, category, preset, colors) if v) != 1:
         raise ask.AskError("Give exactly one of palette, category, preset or colors.")
@@ -10300,7 +10437,7 @@ async def _ask_start_light_show(room: str, mode: Optional[str] = None) -> str:
     # Segmented lights hold still by default and excluded lights are left out, so
     # a room of nothing else has nothing to move. Say so rather than start a show
     # that stops itself.
-    mine = [l for l in lights if l["room"] == room_name]
+    mine = [l for l in lights if l["room"] == room_name and l["kind"] != "kasa"]
     held = _lightshow_cfg(room_name).get("segmented", "hold") == "hold"
     movable = [l for l in mine if l["key"] not in _room_excluded(room_name)
                and not (held and l["segmented"])]
@@ -10341,7 +10478,8 @@ async def _ask_stop_light_show(room: Optional[str] = None) -> str:
 
 async def _ask_exclude_lights(room: str, lights: list, excluded: bool) -> str:
     room_name = _ask_room(room)
-    catalog = await _ask_lights()
+    # A Kasa switch follows the room's power only, so there's no look to exclude it from.
+    catalog = [l for l in await _ask_lights() if l["kind"] != "kasa"]
     picked = [_ask_pick_light(catalog, n, room_name) for n in lights]
     for l in picked:
         await room_exclude(RoomExcludeRequest(room_name=room_name, key=l["key"],
@@ -10366,6 +10504,15 @@ async def _ask_control_light(light: str, on: Optional[bool] = None, red: Optiona
     if rgb is None and kelvin is None and brightness is None and on is None:
         raise ask.AskError("Say what to do with the light: on, off, a color, a white or a level.")
     turn_on = on if on is not None else (True if (rgb or kelvin) else None)
+    if l["kind"] == "kasa":
+        # A switch has no color, white or level, only power.
+        if turn_on is None:
+            raise ask.AskError(f"{l['name']} is a switch: it only turns on and off.")
+        if not await _kasa_switch(l["slug"], bool(turn_on), "Ask"):
+            raise ask.AskError(f"{l['name']} didn't answer on the network.")
+        publish_event("kasa")
+        extra = " (it's a switch, so on/off only)" if (rgb or kelvin or brightness is not None) else ""
+        return f"{l['name']} {'on' if turn_on else 'off'}{extra}"
     if l["kind"] == "hue":
         await control_hue_light(HueLightStateRequest(
             light_id=l["light_id"], on=turn_on,
@@ -10414,6 +10561,8 @@ def _ask_light_names() -> list:
         for slug in room.get("govee_devices", []):
             _, info = _gv_info_for_slug(slug)
             out.append((f"govee:{slug}", _device_label(f"govee:{slug}", (info or {}).get("name") or slug)))
+        for slug in room.get("kasa_devices") or []:
+            out.append((f"kasa:{slug}", _kasa_name(slug)))
     return out
 
 
@@ -10764,6 +10913,9 @@ async def _ask_context() -> dict:
     storms = set(scene_manager.get_active_rooms())
 
     def light_line(l):
+        if l["kind"] == "kasa":
+            st = _kasa_state.get(l["slug"])
+            return f"{l['name']}: switch (on/off only), {'unknown' if st is None else 'on' if st else 'off'}"
         if l["kind"] == "hue":
             s = hue_states.get(l["light_id"]) or {}
             if not s:

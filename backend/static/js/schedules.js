@@ -214,9 +214,10 @@ function actionSummary(action) {
   return "Unknown action";
 }
 
-// The room or zone a schedule targets, for the list row.
-function targetSummary(action) {
+// The room, zone or light a schedule targets, for the list row.
+function targetSummary(action, lightNames) {
   if (!action) return "";
+  if (action.light) return lightNames?.[action.light] || "A light (no longer found)";
   return action.zone ? `Zone: ${action.zone}` : (action.room || "");
 }
 
@@ -568,7 +569,7 @@ function PaletteActionEditor({ action, patchAction, isMobile, label, field, seg,
 
 // ─── Editor ─────────────────────────────────────────────────────────────────
 
-function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChange, onSave, onCancel, isMobile }) {
+function ScheduleEditor({ initial, rooms, zoneNames, lights = [], favorites, onFavoritesChange, onSave, onCancel, isMobile }) {
   const [name, setName] = useState(initial?.name || "");
   const [trigger, setTrigger] = useState(initial?.trigger || { type: "weekly", time: "07:00", days: [0, 1, 2, 3, 4] });
   // expandLegacyPalettes turns a stored "whole category" reference into the
@@ -584,6 +585,8 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
   // Target is a room OR a zone (a group of rooms). A scene is always room-only
   // (it's a device-specific snapshot); a zone fans white/color/power out.
   const isZone = !!action.zone;
+  // One light (v3.73.0): power only. A look belongs to a room.
+  const isLight = !!action.light;
   const patchTrigger = (p) => setTrigger(prev => ({ ...prev, ...p }));
   const patchAction = (p) => setAction(prev => ({ ...prev, ...p }));
 
@@ -594,12 +597,12 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
   // back, without 4000K riding along inside a saved "power" action.
   const [typeMemory, setTypeMemory] = useState({});
   const setActionType = (type, override) => {
-    const { type: prevType, room, zone, ...rest } = action;
+    const { type: prevType, room, zone, light, ...rest } = action;
     const same = prevType === type;
     if (!same) setTypeMemory(m => ({ ...m, [prevType]: rest }));
     setAction({
       type,
-      ...(zone ? { zone } : { room: room ?? (rooms[0] || "") }),
+      ...(light ? { light } : zone ? { zone } : { room: room ?? (rooms[0] || "") }),
       ...(same ? rest : (typeMemory[type] || ACTION_DEFAULTS[type] || {})),
       ...(override || {}),
     });
@@ -608,10 +611,16 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
   // Switch the target between a single room and a zone, adding/removing the
   // right key (patchAction only merges, so removal needs an explicit rebuild).
   const setTargetKind = (kind) => setAction(prev => {
-    const { room, zone, ...rest } = prev;
+    const { room, zone, light, ...rest } = prev;
+    // A light only turns on or off, so picking one makes the action power.
+    if (kind === "light") return { type: "power", on: prev.type === "power" ? prev.on !== false : true,
+                                   light: light || (lights[0]?.key || "") };
+    // Leaving a light: back to a look, since "on, last used look" for a whole
+    // room is the rarer choice.
+    const base = light ? { type: "white", ...ACTION_DEFAULTS.white } : rest;
     return kind === "zone"
-      ? { ...rest, zone: zone || (zoneNames[0] || "") }
-      : { ...rest, room: room || (rooms[0] || "") };
+      ? { ...base, zone: zone || (zoneNames[0] || "") }
+      : { ...base, room: room || (rooms[0] || "") };
   });
 
   const toggleDay = (d) => {
@@ -662,7 +671,8 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
   });
 
   const submit = async () => {
-    if (isZone) { if (!action.zone) { setError("Pick a zone."); return; } }
+    if (isLight) { if (!action.light) { setError("Pick a light."); return; } }
+    else if (isZone) { if (!action.zone) { setError("Pick a zone."); return; } }
     else if (!action.room) { setError("Pick a room."); return; }
     if (action.type === "palette" && paletteCandidates(action).length === 0) {
       setError("Pick at least one palette."); return;
@@ -677,7 +687,8 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
     try {
       await onSave({
         id: initial?.id || undefined,
-        name: name.trim() || `${action.zone || action.room} ${trigger.type === "sun" ? trigger.event : prettyTime(trigger.time)}`,
+        name: name.trim() || `${isLight ? (lights.find(l => l.key === action.light)?.name || "Light")
+                                        : (action.zone || action.room)} ${trigger.type === "sun" ? trigger.event : prettyTime(trigger.time)}`,
         enabled: initial ? initial.enabled : true,
         trigger, action,
         // Always sent, so clearing it (null) actually removes it — the backend
@@ -746,16 +757,32 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
         {/* A scene is room-only, so the Room/Zone toggle is hidden for it. */}
         {!isScene && (
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-            <button style={seg(!isZone)} onClick={() => setTargetKind("room")}>A room</button>
+            <button style={seg(!isZone && !isLight)} onClick={() => setTargetKind("room")}>A room</button>
             <button style={seg(isZone)}
               onClick={() => setTargetKind("zone")}
               disabled={zoneNames.length === 0}
               title={zoneNames.length === 0 ? "Create a zone below first" : "A group of rooms"}>
               A zone
             </button>
+            <button style={seg(isLight)} onClick={() => setTargetKind("light")}
+              disabled={lights.length === 0}
+              title="One light by itself, on or off — the rest of its room is left alone">
+              A light
+            </button>
           </div>
         )}
-        {isZone ? (
+        {isLight ? (
+          <>
+            <select value={action.light} onChange={e => patchAction({ light: e.target.value })} style={field}>
+              {!action.light && <option value="">Pick a light…</option>}
+              {lights.map(l => <option key={l.key} value={l.key}>{l.name} · {l.room}</option>)}
+            </select>
+            <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 6, lineHeight: 1.4 }}>
+              Just this light: the rest of its room is left as it is. A single light can be
+              turned on or off; looks are set for a whole room.
+            </div>
+          </>
+        ) : isZone ? (
           <select value={action.zone} onChange={e => patchAction({ zone: e.target.value })} style={field}>
             {!action.zone && <option value="">Pick a zone…</option>}
             {zoneNames.map(z => <option key={z} value={z}>{z}</option>)}
@@ -783,6 +810,14 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
             <div style={label}>Do what</div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
               <button style={seg(true)} disabled>Captured scene</button>
+            </div>
+          </>
+        ) : isLight ? (
+          <>
+            <div style={label}>Do what</div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+              <button style={seg(action.on !== false)} onClick={() => patchAction({ on: true })}>Turn on</button>
+              <button style={seg(action.on === false)} onClick={() => patchAction({ on: false })}>Turn off</button>
             </div>
           </>
         ) : (
@@ -831,7 +866,7 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
 
         {/* No on/off sub-picker any more — the two power outcomes are their own
             buttons above, so choosing one is a single click instead of two. */}
-        {action.type === "power" && action.on !== false && (
+        {action.type === "power" && action.on !== false && !isLight && (
           <div style={{ fontSize: 11, color: "#94a3b8", marginBottom: 12 }}>
             Each light returns to the color and brightness it last had — nothing to set here.
           </div>
@@ -1123,8 +1158,9 @@ function ScheduleEditor({ initial, rooms, zoneNames, favorites, onFavoritesChang
 
 function SchedulesTab({ schedules, rooms, zones, location, favorites, onFavoritesChange,
                         onSave, onDelete, onSaveZone, onDeleteZone, pendingScene, onConsumePending,
-                        onNavigate }) {
+                        onNavigate, lights = [] }) {
   const isMobile = useIsMobile();
+  const lightNames = Object.fromEntries(lights.map(l => [l.key, l.name]));
   const [editing, setEditing] = useState(null);   // null | {} (new) | schedule
   const [confirmDelete, setConfirmDelete] = useState(null);
   const zoneNames = Object.keys(zones || {});
@@ -1191,7 +1227,7 @@ function SchedulesTab({ schedules, rooms, zones, location, favorites, onFavorite
       {editing && (
         <ScheduleEditor
           initial={editing.id || editing.action ? editing : null}
-          rooms={rooms} zoneNames={zoneNames}
+          rooms={rooms} zoneNames={zoneNames} lights={lights}
           favorites={favorites} onFavoritesChange={onFavoritesChange}
           onSave={save} onCancel={() => setEditing(null)} isMobile={isMobile}
         />
@@ -1234,7 +1270,7 @@ function SchedulesTab({ schedules, rooms, zones, location, favorites, onFavorite
                 </div>
               )}
               <div style={{ fontSize: 12, color: "#64748b", marginTop: 2 }}>
-                {targetSummary(s.action)} · {actionSummary(s.action)}
+                {targetSummary(s.action, lightNames)} · {s.action?.light ? (s.action.on === false ? "Turn off" : "Turn on") : actionSummary(s.action)}
               </div>
               {s.action?.type === "palette" && <PaletteCandidatePeek action={s.action} />}
               {s.action?.type === "colors" && (s.action.colors || []).length > 0 && (

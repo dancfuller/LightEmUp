@@ -807,6 +807,12 @@ add/edit form; `LocationCard` renders in Settings.
   `backend/palette_library.json`; regenerate with `python tools/build-palette-library.py`
   and commit both. It defines `PALETTE_LIBRARY` (145 palettes, variable 2–8 colors) and
   `PALETTE_CATEGORIES`, and must load **before** `color-mode.js` and `schedules.js`.
+- **"Apply to: A light" (v3.73.0)** beside A room / A zone: a select of every light in
+  a room (`scheduleLights` from app.js, by name, "Name · Room") and only Turn on /
+  Turn off, plus the usual "Then turn off". Choosing it makes the action
+  `{type:"power", on, light}`; leaving it goes back to a White look. The list row
+  names the light (`targetSummary(action, lightNames)`). Verified at 390/1440
+  (`_shoot_lightsched.mjs`, scratch) with the save POST blocked.
 - **Switching action type REBUILDS the action, it doesn't merge (v3.19.1).**
   `setActionType(type, override)` keeps the target and takes that type's own fields from
   `ACTION_DEFAULTS`, so a saved `power` action can't carry a stray `kelvin` (noise in
@@ -1608,6 +1614,13 @@ NOT in `hueLights` / `goveeDevices`: half the frontend assumes "not Hue means Go
   `assignKasa` moves the slug between rooms through `handleRoomsChange`, which now posts
   `kasa_devices` for every room.
 - `deviceKey` / `getDeviceDisplayName` (utils.js) know `type: "kasa"` → `kasa:<slug>`.
+- **v3.73.0:** a **Kasa (N)** header badge beside Hue and Govee, same three states
+  (all answering / some silent, amber with found/known / none) over every known
+  switch, room or not; it opens Settings. `renderLightCard` returns a `KasaLightCard`
+  for a switch, so Favorites (star on the card, row toggle via `onControlKasa`) and
+  the room grid share it. The header ↻ also re-scans Kasa. A silent switch in
+  Settings reads "gone N days" (from `/devices/stale`) or "not responding" and gets a
+  × to forget it (`forgetKasa`). Verified at 390/1440 (`_shoot_kasa2.mjs`, scratch).
 - Verified with the Kasa routes faked (`tools/preview/_shoot_kasa.mjs`, scratch) at 390
   and 1440px: the card in Living Room's grid in name order, the Settings card, and the
   room select posting the move.

@@ -507,8 +507,13 @@ All endpoints are under `/api/`. Key groups:
   room's power (on / a white / a color / a scene → on, off → off, a level → nothing), so
   zones, schedules, Express, Ask and All lights off reach it. A switch in no room (the
   printer's outlet) is never touched by any of them. Identity in `known_devices.kasa`;
-  `?scan=true` broadcasts. Settings → Kasa Switches picks the room. See `backend/CLAUDE.md`
-  "Kasa switches"
+  `?scan=true` broadcasts. Settings → Kasa Switches picks the room. `DELETE /api/kasa/{slug}`
+  forgets one. v3.73.0 made them first-class: header badge, the background status check,
+  Delivery health, "gone N days", Favorites and Ask. See `backend/CLAUDE.md` "Kasa switches"
+- Schedules can target ONE light (v3.73.0): `action.light` = a device key, power only
+  (`{type:"power", on, light}` + the usual optional `end`), for any Hue, Govee or Kasa
+  light in a room — the Christmas Tree on a timer without the rest of Living Room. See
+  `backend/CLAUDE.md` "Time-based schedules"
 - `/api/govee/status-refresh` — the Govee status check (v3.65.0): how often the Pi
   re-reads every Govee light's power + level in the background (config key
   `govee_status_refresh_min`, default 5, 0 = off), so changes made by Alexa / Google

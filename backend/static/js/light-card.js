@@ -619,7 +619,7 @@ function LightCard({ light, onControl, favorites, onFavoritesChange, nicknames, 
 // the LightCard's header and nothing more — name (click to rename), power, and
 // a line saying what it is. No level, no color: a switch can't do either, and a
 // disabled slider would only promise something it can't keep.
-function KasaLightCard({ device, nickname, onNicknameChange, onControl }) {
+function KasaLightCard({ device, nickname, onNicknameChange, onControl, isFavorite, onToggleFavorite }) {
   const isMobile = useIsMobile();
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState("");
@@ -673,6 +673,14 @@ function KasaLightCard({ device, nickname, onNicknameChange, onControl }) {
             }}>{displayName}</span>
             <span style={{ flexShrink: 0, fontSize: 11, color: "#475569", lineHeight: 1 }}>&#x270E;</span>
           </button>
+        )}
+        {onToggleFavorite && (
+          <button onClick={(e) => { e.stopPropagation(); onToggleFavorite(); }}
+            title={isFavorite ? "Remove from Favorites" : "Pin to Favorites (top of the page)"}
+            aria-pressed={!!isFavorite}
+            style={{ flexShrink: 0, background: "none", border: "none", padding: "0 2px", cursor: "pointer",
+                     lineHeight: 1, fontSize: 15, color: isFavorite ? "#fbbf24" : "#475569" }}
+          >{isFavorite ? "★" : "☆"}</button>
         )}
         {!reachable && (
           <span title="The switch didn't answer on the network"
