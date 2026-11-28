@@ -438,6 +438,24 @@ function App() {
   const [hueLights, setHueLights] = useState([]);
   const [hueGroups, setHueGroups] = useState([]);
   const [goveeDevices, setGoveeDevices] = useState([]);
+  // Kasa switches (v3.72.0): every one the Pi knows, each read live. Only those
+  // in a room's kasa_devices are lights; the rest are listed in Settings only.
+  const [kasaDevices, setKasaDevices] = useState([]);
+  const [kasaScanning, setKasaScanning] = useState(false);
+  const refreshKasa = useCallback((scan = false) => {
+    if (scan) setKasaScanning(true);
+    return api(`/kasa/devices${scan ? "?scan=true" : ""}`)
+      .then(d => setKasaDevices(d.devices || []))
+      .catch(e => console.warn("Kasa refresh failed:", e))
+      .finally(() => { if (scan) setKasaScanning(false); });
+  }, []);
+  const controlKasa = useCallback((dev, on) => {
+    trackUse("act", { s: "light", a: on ? "on" : "off", key: `kasa:${dev.slug}` });
+    setKasaDevices(prev => prev.map(d => d.slug === dev.slug ? { ...d, state: { ...d.state, on } } : d));
+    api("/kasa/control", { method: "POST", body: JSON.stringify({ slug: dev.slug, on }) })
+      .then(r => { if (!r?.success) refreshKasa(); })
+      .catch(e => { console.error("Kasa control error:", e); refreshKasa(); });
+  }, [refreshKasa]);
   // missingGovee: devices we've seen before that are not in the latest scan.
   // Surfaced in Settings → Govee Devices as grayed-out rows with an X
   // (forget) button. Re-scan is the section's main Re-scan button.
@@ -674,6 +692,7 @@ function App() {
             name,
             hue_light_ids: room.hue_light_ids || [],
             govee_devices: room.govee_devices || [],
+            kasa_devices: room.kasa_devices || [],
           }),
         })
       ));
@@ -681,6 +700,21 @@ function App() {
       console.error("Failed to persist room assignment:", e);
     }
   }, []);
+
+  // Put a Kasa switch in a room, move it, or take it out of every room ("" = none).
+  // A switch in no room is never driven by a room, zone, schedule or All off
+  // (v3.72.0), which is what keeps the printer's outlet out of it.
+  const assignKasa = useCallback((slug, roomName) => {
+    trackUse("act", { s: "settings", a: "kasa-room", room: roomName || undefined, key: `kasa:${slug}` });
+    const updated = JSON.parse(JSON.stringify(rooms));
+    Object.values(updated).forEach(r => {
+      if ((r.kasa_devices || []).includes(slug)) r.kasa_devices = r.kasa_devices.filter(s => s !== slug);
+    });
+    if (roomName && updated[roomName]) {
+      updated[roomName].kasa_devices = [...(updated[roomName].kasa_devices || []), slug];
+    }
+    handleRoomsChange(updated);
+  }, [rooms, handleRoomsChange]);
 
   // Devices in no room yet — the pool the Rooms tab's "Assign lights" picker
   // offers, and the same set Assign Rooms computes for its own picker.
@@ -811,6 +845,10 @@ function App() {
       setError(e.message);
     }
     setLoading(false);
+    // Kasa switches are read live, apart from the paint: a silent one costs a
+    // 2s timeout, which must never hold up the page. The first load also
+    // broadcasts, to find a switch whose IP moved (v3.72.0).
+    refreshKasa(isFirst);
 
     // The paint above used the CACHED Govee list (instant). On first load,
     // refresh reachability + live device state with the real LAN scan in the
@@ -1439,6 +1477,9 @@ function App() {
       .catch(e => console.error("All-lights control error:", e));
     setHueLights(prev => prev.map(l => ({ ...l, state: { ...l.state, on } })));
     setGoveeDevices(prev => prev.map(d => ({ ...d, state: { ...d.state, on } })));
+    // Only Kasa switches IN A ROOM are lights; the rest (a printer) are left alone.
+    const inRoom = new Set(Object.values(rooms).flatMap(r => r.kasa_devices || []));
+    setKasaDevices(prev => prev.map(d => inRoom.has(d.slug) ? { ...d, state: { ...d.state, on } } : d));
   };
 
   // Soft White / Cool White for one room. Same reasoning: the room header used to
@@ -1469,6 +1510,11 @@ function App() {
     if (goveeSlugs.size > 0) {
       setGoveeDevices(prev => prev.map(d => goveeSlugs.has(goveeSlug(d))
         ? { ...d, state: { ...d.state, on: true, brightness } } : d));
+    }
+    const kasaSlugs = new Set(room.kasa_devices || []);
+    if (kasaSlugs.size > 0) {
+      setKasaDevices(prev => prev.map(d => kasaSlugs.has(d.slug)
+        ? { ...d, state: { ...d.state, on: true } } : d));
     }
   };
 
@@ -1534,6 +1580,14 @@ function App() {
         if (cmd.r !== undefined) stateUpdate.color = { r: cmd.r, g: cmd.g, b: cmd.b };
         return { ...d, state: { ...d.state, ...stateUpdate } };
       }));
+    }
+
+    // Kasa switches follow the room's power: on, off, or a color (v3.72.0).
+    const kasaOn = cmd.on === false ? false : (cmd.on || cmd.r !== undefined) ? true : null;
+    const kasaSlugs = new Set(room.kasa_devices || []);
+    if (kasaOn !== null && kasaSlugs.size > 0) {
+      setKasaDevices(prev => prev.map(d => kasaSlugs.has(d.slug)
+        ? { ...d, state: { ...d.state, on: kasaOn } } : d));
     }
   };
 
@@ -1620,6 +1674,8 @@ function App() {
     };
   };
 
+  // Kasa switches in some room: those are lights; the rest are Settings-only (v3.72.0).
+  const kasaInRoom = new Set(Object.values(rooms).flatMap(r => r.kasa_devices || []));
   const unassignedHue = hueLights.filter(l => !Object.values(rooms).some(r => (r.hue_light_ids || []).includes(l.id)));
   const unassignedGovee = goveeDevices.filter(d => !Object.values(rooms).some(r => (r.govee_devices || []).includes(goveeSlug(d))));
 
@@ -2015,6 +2071,8 @@ function App() {
                   lightshowPatterns={patternsWithPreviews}
                   onLightshowSave={saveLightshow}
                   onLightshowStep={stepLightshow}
+                  kasaLights={kasaDevices.filter(k => (rooms[roomName]?.kasa_devices || []).includes(k.slug))}
+                  onControlKasa={controlKasa}
                 />
               );
             })}
@@ -2040,7 +2098,12 @@ function App() {
 
         {activeTab === "all lights" && (
           <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
-            {sortLightsByName([...hueLights, ...goveeDevices], nicknames).map(l => renderLightCard(l))}
+            {sortLightsByName([...hueLights, ...goveeDevices, ...kasaDevices.filter(k => kasaInRoom.has(k.slug))], nicknames)
+              .map(l => l.type === "kasa" ? (
+                <KasaLightCard key={`kasa-${l.slug}`} device={l}
+                  nickname={nicknames?.[`kasa:${l.slug}`]} onNicknameChange={updateNickname}
+                  onControl={controlKasa} />
+              ) : renderLightCard(l))}
           </div>
         )}
 
@@ -2247,6 +2310,50 @@ function App() {
               ) : (
                 <div style={{ fontSize: 12, color: "#64748b", fontStyle: "italic" }}>No devices found — enable LAN Control in Govee Home app and re-scan</div>
               )}
+            </div>
+
+            {/* Kasa switches (v3.72.0): a switch is a light only once it's in a
+                room. In no room, nothing but its own button here ever touches it. */}
+            <div style={{ background: "#1e293b", borderRadius: 16, padding: isMobile ? 16 : 20, border: "1px solid #334155", marginBottom: 16 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, color: "#e2e8f0", margin: 0 }}>Kasa Switches</h3>
+                <button onClick={() => refreshKasa(true)} disabled={kasaScanning}
+                  style={{ padding: "4px 12px", borderRadius: 6, border: "1px solid #334155", background: "transparent", color: kasaScanning ? "#475569" : "#a5b4fc", fontSize: 11, fontWeight: 600, cursor: kasaScanning ? "wait" : "pointer" }}
+                >{kasaScanning ? "Scanning…" : "Re-scan"}</button>
+              </div>
+              <div style={{ fontSize: 12, color: "#64748b", marginBottom: 10, lineHeight: 1.5 }}>
+                A switch in a room is one of its lights, with On/Off only: it comes on when the room is turned on
+                or set to a look, and goes off with the room. A switch in no room is never touched by rooms,
+                zones, schedules or All lights off.
+              </div>
+              {kasaDevices.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#64748b", fontStyle: "italic" }}>
+                  {kasaScanning ? "Looking for Kasa switches…" : "No Kasa switches found — re-scan"}
+                </div>
+              ) : sortLightsByName(kasaDevices, nicknames).map(k => {
+                const dk = `kasa:${k.slug}`;
+                const roomOf = Object.keys(rooms).find(r => (rooms[r].kasa_devices || []).includes(k.slug)) || "";
+                const on = !!k.state?.on;
+                return (
+                  <SettingsDeviceRow key={dk}
+                    deviceKey={dk} nickname={nicknames?.[dk]} friendlyName={k.name}
+                    statusColor={k.responding ? "#4ade80" : "#f87171"}
+                    statusLabel={k.responding ? null : "not responding"}
+                    flashBody={null} onNicknameChange={updateNickname} isMobile={isMobile}
+                    extra={<>
+                      <select value={roomOf} onChange={(e) => assignKasa(k.slug, e.target.value)}
+                        aria-label={`Room for ${nicknames?.[dk] || k.name}`}
+                        style={{ padding: "3px 6px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: roomOf ? "#e2e8f0" : "#94a3b8", fontSize: 11, maxWidth: 150 }}>
+                        <option value="">No room</option>
+                        {Object.keys(rooms).sort((a, b) => a.localeCompare(b)).map(r => <option key={r} value={r}>{r}</option>)}
+                      </select>
+                      <button onClick={() => controlKasa(k, !on)} aria-pressed={on}
+                        style={{ padding: "3px 10px", borderRadius: 6, border: "none", fontSize: 11, fontWeight: 700, minWidth: 42, cursor: "pointer",
+                                 background: on ? "#6366f1" : "#334155", color: on ? "#fff" : "#94a3b8" }}>{on ? "On" : "Off"}</button>
+                    </>}
+                  />
+                );
+              })}
             </div>
 
             <CTCalibrationPanel

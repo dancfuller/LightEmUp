@@ -61,6 +61,7 @@ import palettes
 import presets   # team / college / flag colors, read from palette-data.js (v3.60.0)
 import ask       # Ask: natural-language control (v3.60.0)
 import usage_log
+import kasa      # TP-Link Kasa switches, local protocol (v3.72.0)
 from fastapi import Request
 from version import __version__ as APP_VERSION, GIT_HASH, GIT_DATE, version_string
 import segment_state
@@ -115,6 +116,10 @@ DEFAULT_CONFIG = {
                                 # how the device's segments are filled by room scenes
     "known_devices": {  # devices we've seen before; surface as "missing" when absent
         "govee": {},    # keyed by MAC: { mac: { ip, sku, name, last_seen } }
+        "kasa": {},     # Kasa switches (v3.72.0), keyed by mac slug:
+                        # { slug: { mac, ip, alias, model, last_seen } }. Seen on the
+                        # LAN is not controlled: only a switch in a room's
+                        # kasa_devices is ever driven by a room, zone or schedule
     },
     "device_state": {},  # "govee:<ip>" → last state set via LightEmUp:
                           # { on, brightness, r, g, b, color_temp_kelvin, updated_at }
@@ -1637,6 +1642,7 @@ async def _apply_room_white(room_name: str, kelvin: int, brightness_pct: int,
                 ip=ip, mac=slug, on=True, brightness=brightness_pct,
                 color_temp_kelvin=kelvin))
             govee_sent[ip] = (True, room_name)
+    _kasa_room_power_soon(room_name, True, f"{room_name} set to white")
     # Power-only read-back, the same one control_room registers. This path used to
     # skip it purely because it was written for the scheduler; a white preset is
     # just as capable of not landing.
@@ -1697,6 +1703,7 @@ async def _apply_room_color(room_name: str, r: int, g: int, b: int, brightness_p
             await control_govee(GoveeCommandRequest(
                 ip=ip, mac=slug, on=True, brightness=brightness_pct, r=r, g=g, b=b))
             govee_sent[ip] = (True, room_name)
+    _kasa_room_power_soon(room_name, True, f"{room_name} set to a color")
     schedule_govee_verify(govee_sent)
     record_room_applied(room_name, "color", "Solid color", swatches=[[r, g, b]],
                         source=source, source_detail=source_detail, expect=sent)
@@ -4266,6 +4273,7 @@ class RoomConfig(BaseModel):
     name: str
     hue_light_ids: list[str] = []
     govee_devices: list[str] = []  # list of Govee mac slugs (see gv_slug)
+    kasa_devices: list[str] = []   # Kasa switch mac slugs (v3.72.0); absent = keep
 
 class RoomStateRequest(BaseModel):
     room_name: str
@@ -5929,12 +5937,134 @@ async def get_rooms():
 async def update_room(room: RoomConfig):
     if "rooms" not in config:
         config["rooms"] = {}
-    config["rooms"][room.name] = {
-        "hue_light_ids": room.hue_light_ids,
-        "govee_devices": room.govee_devices,
-    }
+    # A caller that doesn't send kasa_devices (an older page, Assign Rooms before
+    # v3.72.0) must not unassign the room's Kasa switches by omission.
+    kasa_ids = (room.kasa_devices if "kasa_devices" in room.model_fields_set
+                else (config["rooms"].get(room.name) or {}).get("kasa_devices") or [])
+    entry = {"hue_light_ids": room.hue_light_ids, "govee_devices": room.govee_devices}
+    if kasa_ids:
+        entry["kasa_devices"] = list(dict.fromkeys(kasa_ids))
+    config["rooms"][room.name] = entry
     save_config(config)
     return {"success": True}
+
+
+# ─── Kasa switches (v3.72.0) ────────────────────────────────────────────────
+# A Kasa switch is a LIGHT in this app that only has On/Off: the HS103 behind the
+# Christmas Tree. Identity is the mac slug (known_devices.kasa), the IP is DHCP and
+# is re-found by a broadcast when a command gets no answer. A room's switches follow
+# its POWER: anything that turns the room on (on, a white, a color, a scene) turns
+# them on, an off turns them off, and a level leaves them alone. They take no part
+# in looks, maps, light shows or storms. Every command is acknowledged (err_code),
+# so there is no read-back check: a failure is known at once and logged.
+_kasa_state: dict = {}     # slug → last known on/off (memory only)
+
+
+def _kasa_known() -> dict:
+    return config.setdefault("known_devices", {}).setdefault("kasa", {})
+
+
+def _kasa_name(slug: str) -> str:
+    return ((config.get("nicknames") or {}).get(f"kasa:{slug}")
+            or (_kasa_known().get(slug) or {}).get("alias") or slug)
+
+
+def _kasa_remember(info: dict) -> bool:
+    """Record a switch that answered. True when anything stored changed."""
+    s = kasa.slug(info.get("mac"))
+    if not s:
+        return False
+    known = _kasa_known()
+    old = known.get(s) or {}
+    new = {**old, "mac": info["mac"], "ip": info["ip"], "alias": info.get("alias") or old.get("alias", ""),
+           "model": info.get("model") or old.get("model", "")}
+    _kasa_state[s] = bool(info.get("on"))
+    changed = any(new[k] != old.get(k) for k in ("mac", "ip", "alias", "model"))
+    new["last_seen"] = _now_iso() if changed or not old.get("last_seen") else old["last_seen"]
+    known[s] = new
+    return changed
+
+
+async def _kasa_rescan() -> list:
+    found = await kasa.discover()
+    if [d for d in found if _kasa_remember(d)]:
+        schedule_save()
+    return found
+
+
+async def _kasa_switch(slug: str, on: bool, why: str = "") -> bool:
+    """Switch one Kasa switch; one rescan + retry if it didn't answer (DHCP)."""
+    ip = (_kasa_known().get(slug) or {}).get("ip")
+    ok = bool(ip) and await kasa.set_power(ip, on)
+    if not ok:
+        await _kasa_rescan()
+        ip2 = (_kasa_known().get(slug) or {}).get("ip")
+        ok = bool(ip2) and await kasa.set_power(ip2, on)
+    if ok:
+        _kasa_state[slug] = on
+        log.info("Kasa: %s switched %s%s", _kasa_name(slug), "on" if on else "off",
+                 f" ({why})" if why else "")
+    else:
+        log.warning("Kasa: %s did not answer — not switched %s%s", _kasa_name(slug),
+                    "on" if on else "off", f" ({why})" if why else "")
+    return ok
+
+
+async def _kasa_room_power(room_name: str, on: bool, why: str = "") -> None:
+    """A room's Kasa switches follow its power. Never raises: a switch that won't
+    answer must not stop the rest of a room, zone or schedule."""
+    room = (config.get("rooms") or {}).get(room_name) or {}
+    for slug in room.get("kasa_devices") or []:
+        try:
+            await _kasa_switch(slug, on, why or f"{room_name} {'on' if on else 'off'}")
+        except Exception as e:
+            log.warning("Kasa: %s failed: %s", slug, e)
+
+
+def _kasa_room_power_soon(room_name: str, on: bool, why: str = "") -> None:
+    """Fire-and-forget form for paths that mustn't wait on a TCP round trip."""
+    if ((config.get("rooms") or {}).get(room_name) or {}).get("kasa_devices"):
+        asyncio.create_task(_kasa_room_power(room_name, on, why))
+
+
+@app.get("/api/kasa/devices")
+async def kasa_devices(scan: bool = False):
+    """Every Kasa switch LightEmUp knows, each read live (one TCP round trip; a
+    silent one costs TCP_TIMEOUT_S). `scan=true` broadcasts first, to find new
+    switches and moved IPs."""
+    if scan:
+        await _kasa_rescan()
+    known = _kasa_known()
+    slugs = list(known)
+    states = await asyncio.gather(*[kasa.get_state(known[s]["ip"]) for s in slugs])
+    changed = False
+    out = []
+    for s, st in zip(slugs, states):
+        if st:
+            changed = _kasa_remember(st) or changed
+        k = known[s]
+        on = st["on"] if st else _kasa_state.get(s, False)
+        out.append({"type": "kasa", "slug": s, "mac": k.get("mac"), "ip": k.get("ip"),
+                    "name": k.get("alias") or "Kasa switch", "model": k.get("model", ""),
+                    "responding": bool(st),
+                    "state": {"on": bool(on), "reachable": bool(st)}})
+    if changed:
+        schedule_save()
+    return {"devices": out}
+
+
+class KasaControlRequest(BaseModel):
+    slug: str
+    on: bool
+
+
+@app.post("/api/kasa/control")
+async def kasa_control(req: KasaControlRequest):
+    if req.slug not in _kasa_known():
+        raise HTTPException(404, "Unknown Kasa switch")
+    ok = await _kasa_switch(req.slug, req.on, "its own button")
+    publish_event("kasa")
+    return {"success": ok, "on": _kasa_state.get(req.slug)}
 
 
 @app.delete("/api/rooms/{room_name}")
@@ -6192,6 +6322,13 @@ async def control_room(req: RoomStateRequest):
         # "success" here means the datagram was ISSUED — Govee LAN control is
         # unacknowledged, so nothing at this point can mean more than that.
         results["govee"].append({"ip": device_ip, "slug": slug, "success": True})
+
+    # Kasa switches follow the room's POWER (v3.72.0): on, off, or a color (which
+    # turns the room on). A level alone leaves them as they are.
+    kasa_on = False if req.on is False else (True if (req.on or req.r is not None) else None)
+    if kasa_on is not None and room.get("kasa_devices") and not superseded():
+        await _kasa_room_power(req.room_name, kasa_on)
+        results["kasa"] = [{"slug": s, "on": _kasa_state.get(s)} for s in room["kasa_devices"]]
 
     # Read the Hue lights back and repair any that silently didn't take. The
     # drain runs as a background task so the caller isn't held for the settle.
@@ -7494,6 +7631,10 @@ async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False)
         dropped = _filter_plan_excluded(req, _room_excluded(room))
         if dropped:
             log.info("Scene apply %r: %d excluded light(s) left as they are", room, dropped)
+    # A whole-room look turns the room on, so its Kasa switches come on too
+    # (v3.72.0). A scoped (one-light) apply is not about the room.
+    if not req.scope and not getattr(req, "animate_only", False):
+        _kasa_room_power_soon(room, True, f"{room} scene")
     # Suppress the noisy per-call device events for this task's context; we emit
     # one "config" refresh at the end instead.
     _suppress_publish.set(True)
@@ -8577,7 +8718,7 @@ _SETTING_LABELS = {
     "segment_fill_modes": "Segment fill modes",
     "device_modes": "Device control modes",
     "ui_prefs": "Interface preferences",
-    "known_devices": "Known Govee devices",
+    "known_devices": "Known Govee and Kasa devices",
     "hue_bridge_ip": "Hue Bridge",
     "hue_username": "Hue Bridge pairing",
     "govee_api_key": "Govee API key",
@@ -8608,7 +8749,7 @@ def _render_setting(key: str, value):
                 "resume_always": "Always resume",
                 "off": "Do nothing"}.get(mode, mode)
     if key == "known_devices":
-        return len((value or {}).get("govee") or {})
+        return len((value or {}).get("govee") or {}) + len((value or {}).get("kasa") or {})
     if key == "govee_status_refresh_min":
         return f"every {value} min" if value else "off"
     if isinstance(value, (dict, list)):

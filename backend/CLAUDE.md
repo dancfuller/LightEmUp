@@ -1451,6 +1451,38 @@ caller and the scheduler, so their behavior is bit-identical.
 - Covered by the scratch test `test_scene_scope.py` (17 assertions): the record-skip,
   the scope-vs-room event fields, and that a device apply leaves its room's task running.
 
+## Kasa switches — a light that only turns on and off (v3.72.0)
+The Christmas Tree is on a TP-Link Kasa HS103 (hw 5.0, fw 1.0.13). It speaks Kasa's
+original local protocol: JSON XOR-"encrypted" (autokey 171) over TCP 9999 with a 4-byte
+length, or UDP 9999 without it for a broadcast. No login and no cloud. Newer Kasa
+firmware speaks only KLAP (authenticated); such a switch never answers here, and
+supporting it would mean storing the Kasa account. `kasa.py` is the protocol only.
+- **In a room it's a light; in no room it's nothing.** `rooms[r].kasa_devices` (mac
+  slugs) is the only thing that makes a switch drivable by a room. The house also has a
+  "Printer Outlet" HS103, which is discovered and listed in Settings but, in no room, is
+  never touched by a room, zone, schedule, Express, Ask or All lights off. Assigning is
+  done in Settings → Kasa Switches, not Assign Rooms: the switches carry no layout,
+  color or segments, and the map / scene / light show code assumes every device is Hue
+  or Govee.
+- **It follows the room's POWER** (`_kasa_room_power`): `control_room` with `on` (or a
+  color, which turns a room on) switches it; a level alone doesn't. `_apply_room_white`,
+  `_apply_room_color` and a non-scoped `_run_scene_apply` turn it on
+  (`_kasa_room_power_soon`, fire-and-forget). Zones, schedules, All lights off, Express
+  and Ask reach these through those paths. Not part of excluded lights, maps, light
+  shows, storms, "Now showing" or power recovery (an HS103 restores its own relay state
+  after an outage).
+- **Every command is acknowledged** (`err_code` 0), so there's no read-back check: a
+  failure is known at once. On no answer, `_kasa_switch` broadcasts once, re-learns the
+  IP (DHCP) and retries once. Logged either way: `grep "Kasa:"`.
+- **`update_room` keeps `kasa_devices` when the request leaves it out**
+  (`model_fields_set`), so a page or caller that predates the field can't unassign a
+  switch by saving the room. The app sends it.
+- Identity: `known_devices.kasa[slug] = {mac, ip, alias, model, last_seen}`, written by
+  any answer (`_kasa_remember`). Live power is read on every `GET /api/kasa/devices`
+  (concurrent TCP reads; a silent switch costs 2s, so the page fetches it apart from
+  its first paint). Name: nickname `kasa:<slug>`, else the switch's own alias.
+- Scratch test (19 checks, switches faked) + a read-only check against the real switch.
+
 ## Device identify (flash to locate)
 `POST /api/identify` flashes one device so the user can physically find it.
 - Hue (`light_id`): sends the bridge's native `alert: "lselect"` (~15s breathe). It's

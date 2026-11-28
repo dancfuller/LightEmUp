@@ -614,3 +614,87 @@ function LightCard({ light, onControl, favorites, onFavoritesChange, nicknames, 
     </div>
   );
 }
+
+// A Kasa switch as a light (v3.72.0): it only turns on and off, so the card is
+// the LightCard's header and nothing more — name (click to rename), power, and
+// a line saying what it is. No level, no color: a switch can't do either, and a
+// disabled slider would only promise something it can't keep.
+function KasaLightCard({ device, nickname, onNicknameChange, onControl }) {
+  const isMobile = useIsMobile();
+  const [editing, setEditing] = useState(false);
+  const [editValue, setEditValue] = useState("");
+  const isOn = !!device.state?.on;
+  const reachable = device.state?.reachable !== false;
+  const deviceKey = `kasa:${device.slug}`;
+  const displayName = nickname || device.name;
+  const saveEdit = () => {
+    const v = editValue.trim();
+    if (v !== (nickname || "")) onNicknameChange?.(deviceKey, v);
+    setEditing(false);
+  };
+  return (
+    <div style={{
+      background: isOn
+        ? "linear-gradient(135deg, #2c3a55 0%, #1a2438 100%)"
+        : "linear-gradient(135deg, #0c1322 0%, #060a14 100%)",
+      borderRadius: 16, padding: isMobile ? 14 : 20,
+      border: isOn ? "1px solid #4f5d7a" : "1px solid #1e293b",
+      boxShadow: isOn ? "0 0 0 1px rgba(99,102,241,0.18), 0 6px 18px rgba(99,102,241,0.10)" : "none",
+      opacity: reachable ? 1 : 0.5, transition: "all 0.2s ease",
+    }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span style={{
+          width: 12, height: 12, borderRadius: "50%", flexShrink: 0,
+          background: isOn ? "#fbbf24" : "#1e293b",
+          boxShadow: isOn ? "0 0 8px #fbbf24" : "none",
+          border: isOn ? "none" : "1px solid #334155",
+        }} />
+        {editing ? (
+          <input type="text" value={editValue} autoFocus
+            onChange={(e) => setEditValue(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditing(false); }}
+            onBlur={saveEdit} onFocus={(e) => e.target.select()}
+            placeholder={device.name}
+            style={{
+              flex: 1, minWidth: 0, padding: "3px 8px", borderRadius: 6,
+              border: "1px solid #6366f1", background: "#0f172a",
+              color: "#f1f5f9", fontSize: 14, fontWeight: 700, outline: "none",
+            }} />
+        ) : (
+          <button onClick={() => { setEditValue(displayName); setEditing(true); }} title="Click to rename"
+            style={{
+              flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6,
+              background: "none", border: "none", padding: 0, cursor: "pointer",
+              textAlign: "left", font: "inherit",
+            }}>
+            <span style={{
+              minWidth: 0, fontSize: 14, fontWeight: 700, color: isOn ? "#f8fafc" : "#94a3b8",
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+            }}>{displayName}</span>
+            <span style={{ flexShrink: 0, fontSize: 11, color: "#475569", lineHeight: 1 }}>&#x270E;</span>
+          </button>
+        )}
+        {!reachable && (
+          <span title="The switch didn't answer on the network"
+            style={{ fontSize: 9, color: "#f87171", fontWeight: 700, textTransform: "uppercase", flexShrink: 0 }}>offline</span>
+        )}
+        <button onClick={() => onControl(device, !isOn)}
+          aria-label={isOn ? `Turn ${displayName} off` : `Turn ${displayName} on`}
+          style={{
+            width: 44, height: 26, borderRadius: 13, border: "none", flexShrink: 0,
+            background: isOn ? "#6366f1" : "#334155",
+            cursor: "pointer", position: "relative", transition: "background 0.2s",
+          }}>
+          <div style={{
+            width: 20, height: 20, borderRadius: "50%", background: "#fff",
+            position: "absolute", top: 3, left: isOn ? 21 : 3, transition: "left 0.2s ease",
+          }} />
+        </button>
+      </div>
+      <div style={{ fontSize: 11, color: "#64748b", marginTop: 8, marginLeft: 22, lineHeight: 1.4 }}>
+        On/Off only · Kasa {device.model ? device.model.replace(/\(.*\)$/, "") : "switch"}
+        {" · "}follows the room's power
+      </div>
+    </div>
+  );
+}

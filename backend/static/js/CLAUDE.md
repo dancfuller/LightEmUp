@@ -1591,6 +1591,27 @@ The map was unusable crammed into the ~416px controls drawer (`ControlSurface`).
   `RoomSection`. App threads the map props (control/favorites/segment/layout/fixture
   handlers) through `RoomAssignment` → `RoomCard`.
 
+## Kasa switches (v3.72.0)
+`kasaDevices` in app.js (from `GET /api/kasa/devices`, loaded after the first paint
+because a silent switch costs a 2s timeout; the first load also broadcasts). They are
+NOT in `hueLights` / `goveeDevices`: half the frontend assumes "not Hue means Govee"
+(maps, scenes, light shows), so a switch must never reach those lists.
+- **`KasaLightCard`** (light-card.js) is the LightCard's header only: rename by clicking
+  the name, power, "On/Off only · Kasa HS103 · follows the room's power". Rendered in
+  its room's grid (RoomSection's `kasaLights` / `onControlKasa`) and on All Lights,
+  mixed into the alphabetical order, for switches that are in a room.
+- RoomSection's `anyOn` counts them; `controlRoom`, `roomWhite` and `controlAll` update
+  them optimistically by the backend's rule (on / color / white → on, off → off, a level
+  → unchanged; All off only touches switches in a room).
+- **Settings → Kasa Switches** (under Govee Devices) lists every switch with a Room
+  select ("No room" = never driven by anything else), On/Off and Rename, plus Re-scan.
+  `assignKasa` moves the slug between rooms through `handleRoomsChange`, which now posts
+  `kasa_devices` for every room.
+- `deviceKey` / `getDeviceDisplayName` (utils.js) know `type: "kasa"` → `kasa:<slug>`.
+- Verified with the Kasa routes faked (`tools/preview/_shoot_kasa.mjs`, scratch) at 390
+  and 1440px: the card in Living Room's grid in name order, the Settings card, and the
+  room select posting the move.
+
 ## Settings → Leave It When Someone Else Changes It (app.js `LeaveChangesCard`, v3.71.0)
 Under Power Recovery. One On/Off per room that has Hue lights (Govee is never checked
 late enough to meet a person, so a Govee-only room has nothing to set). `roomLeaveChanges`

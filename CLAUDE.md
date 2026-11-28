@@ -177,6 +177,9 @@ backend/
                        # main.py's _ask_* actions do, on the buttons' own paths
   presets.py           # Team / college / flag colors for the Pi, PARSED from
                        # static/js/palette-data.js (one copy of the data, v3.60.0)
+  kasa.py              # TP-Link Kasa switches (v3.72.0): the local protocol (TCP/UDP
+                       # 9999, XOR "encryption", no login). get_state / set_power /
+                       # discover; knows nothing about rooms. main.py owns the rest
   usage_log.py         # Usage log (v3.49.0): which screens and actions each device
                        # uses. Writes usage_log.jsonl + usage_devices.json beside it
                        # (gitignored runtime data, NOT config.json, NOT in backups)
@@ -499,6 +502,13 @@ All endpoints are under `/api/`. Key groups:
   room is already showing, read from `room_last_applied`, so starting one doesn't
   mean rebuilding a look that's already on. See `backend/CLAUDE.md` "Room lightshows"
   + "Animating what a room already shows"
+- `/api/kasa/devices`, `/api/kasa/control` — Kasa switches (v3.72.0): a switch IN A
+  ROOM (`rooms[*].kasa_devices`, mac slugs) is a light with On/Off only that follows the
+  room's power (on / a white / a color / a scene → on, off → off, a level → nothing), so
+  zones, schedules, Express, Ask and All lights off reach it. A switch in no room (the
+  printer's outlet) is never touched by any of them. Identity in `known_devices.kasa`;
+  `?scan=true` broadcasts. Settings → Kasa Switches picks the room. See `backend/CLAUDE.md`
+  "Kasa switches"
 - `/api/govee/status-refresh` — the Govee status check (v3.65.0): how often the Pi
   re-reads every Govee light's power + level in the background (config key
   `govee_status_refresh_min`, default 5, 0 = off), so changes made by Alexa / Google

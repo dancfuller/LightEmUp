@@ -535,6 +535,7 @@ function goveeSlug(device) {
   return (m && m !== "unknown") ? normMac(m) : (device?.ip || "");
 }
 function deviceKey(device) {
+  if (device.type === "kasa") return `kasa:${device.slug}`;   // v3.72.0
   return device.type === "hue" ? `hue:${device.id}` : `govee:${goveeSlug(device)}`;
 }
 
@@ -553,7 +554,8 @@ function goveeSegmentCount(light, segmentInfo) {
 function getDeviceDisplayName(device, nicknames) {
   const deviceKey_ = deviceKey(device);
   const nickname = nicknames?.[deviceKey_] || "";
-  const friendlyName = device.type === "hue"
+  const friendlyName = device.type === "kasa" ? (device.name || "Kasa switch")
+    : device.type === "hue"
     ? (device.product_name || device.name || device.model || `Light ${device.id}`)
     : (GOVEE_SKU_NAMES[device.sku] || device.name || device.sku || "Govee Device");
   return { nickname, friendlyName, deviceKey: deviceKey_ };

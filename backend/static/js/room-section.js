@@ -296,7 +296,7 @@ function ControlSurface({ view, views, onView, onClose, roomName, isMobile, chil
   );
 }
 
-function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGovee, onControlRoom, favorites, onFavoritesChange, nicknames, onNicknameChange, lightningActive, onLightningStart, onLightningStop, segmentInfo, segmentState, onSegmentStateRefresh, deviceModes, onDeviceModeChange, onDeviceModesBulkChange, sceneAddress, onSceneAddressChange, unassignedDevices, onAssignDevices, onNavigate, segmentFillModes, onSegmentFillModeChange, onSegmentCountChange, roomLayouts, onLayoutChange, fixtures, onFixtureUpsert, onFixtureDelete, minSatEnabled, minSatPct, savedColorState, calibration, onOpenCalibration, onScheduleLook, lastApplied, lastStatus, onReapply, onRecheck, onRoomWhite, lightshow, lightshowPatterns, onLightshowSave, onLightshowStep, excluded = [], onToggleExclude, onReleaseExcluded }) {
+function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGovee, onControlRoom, favorites, onFavoritesChange, nicknames, onNicknameChange, lightningActive, onLightningStart, onLightningStop, segmentInfo, segmentState, onSegmentStateRefresh, deviceModes, onDeviceModeChange, onDeviceModesBulkChange, sceneAddress, onSceneAddressChange, unassignedDevices, onAssignDevices, onNavigate, segmentFillModes, onSegmentFillModeChange, onSegmentCountChange, roomLayouts, onLayoutChange, fixtures, onFixtureUpsert, onFixtureDelete, minSatEnabled, minSatPct, savedColorState, calibration, onOpenCalibration, onScheduleLook, lastApplied, lastStatus, onReapply, onRecheck, onRoomWhite, lightshow, lightshowPatterns, onLightshowSave, onLightshowStep, excluded = [], onToggleExclude, onReleaseExcluded, kasaLights = [], onControlKasa }) {
   const isMobile = useIsMobile();
   const [collapsed, setCollapsed] = useState(true);
   // Single overlay surface state — replaces the old per-panel show* booleans.
@@ -342,7 +342,8 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
     ...hueLights.map(l => ({ ...l, _controlFn: onControlHue })),
     ...goveeDevices.map(d => ({ ...d, _controlFn: onControlGovee })),
   ], nicknames);
-  const anyOn = allLights.some(l => l.state?.on);
+  // Kasa switches (v3.72.0) count toward "is the room on": they follow its power.
+  const anyOn = allLights.some(l => l.state?.on) || kasaLights.some(k => k.state?.on);
   const anyColor = allLights.some(l => l.capabilities?.has_color);
   // A white needs a light that can show one: any color light (by RGB if not
   // natively), or a Hue white-ambiance bulb. Dimmable-only bulbs can't.
@@ -960,7 +961,12 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
       {/* Light-card grid — renders independently of the control surface. */}
       {!collapsed && (
         <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(auto-fill, minmax(260px, 1fr))", gap: 12, marginTop: 18 }}>
-          {allLights.map((light, i) => {
+          {sortLightsByName([...allLights, ...kasaLights], nicknames).map((light, i) => {
+            if (light.type === "kasa") return (
+              <KasaLightCard key={`kasa-${light.slug}`} device={light}
+                nickname={nicknames?.[`kasa:${light.slug}`]} onNicknameChange={onNicknameChange}
+                onControl={onControlKasa} />
+            );
             const devKey = light.type === "hue" ? `hue:${light.id}` : `govee:${goveeSlug(light)}`;
             const segColors = {};
             const persistedEntry = light.ip && segmentState ? segmentState[light.ip] : null;
