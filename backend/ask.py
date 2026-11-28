@@ -93,6 +93,9 @@ def build_tools(mode_keys: list) -> list:
               {"targets": _TARGETS, "on": {"type": "boolean"},
                "except_rooms": {"type": "array", "items": {"type": "string"},
                                 "description": "Rooms to leave alone (with targets=[\"house\"])."},
+               "except_lights": {"type": "array", "items": {"type": "string"},
+                                 "description": "Lights (exact names) this command leaves "
+                                                "exactly as they are, in the same step."},
                "confirmed": _CONFIRMED},
               ["targets", "on"]),
         _tool("set_white", "Set rooms to a white. 2700 is incandescent/soft white; \"cool white\" and daylight are 6500 (the app's Cool White button).",
@@ -244,6 +247,9 @@ oranges and purples, a deep red or gold). Only ask a question when you can't tel
 WHICH light or room is meant, never about taste.
 
 Exceptions and order (tools run in the order you call them):
+- "<room> off except <light>" / "everything off but <light>": ONE set_power with \
+except_lights. Never turn the room off and then the light back on: it would go \
+dark for a moment. The same for "on except <light>".
 - "<room> <look> but leave <light> alone" / "except <light>": exclude_lights FIRST, \
 then the look.
 - "<room> red but the <light> blue": the room-wide action first, then control_light \

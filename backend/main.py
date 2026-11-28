@@ -4326,6 +4326,10 @@ class RoomStateRequest(BaseModel):
     r: Optional[int] = None
     g: Optional[int] = None
     b: Optional[int] = None
+    # Device keys this one command skips entirely (v3.73.1): "Living Room off
+    # except the Christmas Tree" in ONE step. Ask used to turn the room off and
+    # then switch the tree back on, so the tree went dark for a second.
+    leave: list[str] = []
 
 class LightningStartRequest(BaseModel):
     room_name: str
@@ -6101,11 +6105,15 @@ async def _kasa_status_check() -> dict:
     return {"read": sum(1 for x in states if x), "changed": changed}
 
 
-async def _kasa_room_power(room_name: str, on: bool, why: str = "") -> None:
+async def _kasa_room_power(room_name: str, on: bool, why: str = "",
+                           leave: frozenset = frozenset()) -> None:
     """A room's Kasa switches follow its power. Never raises: a switch that won't
-    answer must not stop the rest of a room, zone or schedule."""
+    answer must not stop the rest of a room, zone or schedule. `leave` holds
+    device keys this command skips (a room off "except the Christmas Tree")."""
     room = (config.get("rooms") or {}).get(room_name) or {}
     for slug in room.get("kasa_devices") or []:
+        if f"kasa:{slug}" in leave:
+            continue
         try:
             await _kasa_switch(slug, on, why or f"{room_name} {'on' if on else 'off'}")
         except Exception as e:
@@ -6332,13 +6340,17 @@ async def control_room(req: RoomStateRequest):
     # lights alone; plain power (on / resume / off) reaches every light (v3.59.0).
     carries_look = req.r is not None or req.brightness is not None
     skip = _room_excluded(req.room_name) if carries_look else set()
+    leave = frozenset(req.leave or [])
+    skip = set(skip) | leave
 
     # Control Hue lights in the room
     hue_sent = {}
     # Plain power to the whole room goes out as ONE bridge group command when the
     # bridge has a group of exactly these lights (v3.61.1); see _hue_room_group_power.
+    # Not when a light is left out: the group would switch it too.
+    leaves_hue = any(f"hue:{lid}" in leave for lid in room.get("hue_light_ids", []))
     by_group = (bool(ip and username) and req.on is not None and not carries_look
-                and await _hue_room_group_power(req.room_name, room, bool(req.on),
+                and not leaves_hue and await _hue_room_group_power(req.room_name, room, bool(req.on),
                                                 ip, username, results, hue_sent))
     if ip and username and not by_group:
         for light_id in room.get("hue_light_ids", []):
@@ -6346,7 +6358,8 @@ async def control_room(req: RoomStateRequest):
                 break
             if f"hue:{light_id}" in skip:
                 results["hue"].append({"light_id": light_id, "success": True,
-                                       "skipped": "excluded"})
+                                       "skipped": "left" if f"hue:{light_id}" in leave
+                                                  else "excluded"})
                 continue
             state = {}
             if req.on is not None:
@@ -6402,7 +6415,9 @@ async def control_room(req: RoomStateRequest):
         if superseded():
             break
         if f"govee:{slug}" in skip:
-            results["govee"].append({"slug": slug, "success": True, "skipped": "excluded"})
+            results["govee"].append({"slug": slug, "success": True,
+                                     "skipped": "left" if f"govee:{slug}" in leave
+                                                else "excluded"})
             continue
         device_ip = gv_ip_for_slug(slug)
         if not device_ip:
@@ -6442,7 +6457,7 @@ async def control_room(req: RoomStateRequest):
     # turns the room on). A level alone leaves them as they are.
     kasa_on = False if req.on is False else (True if (req.on or req.r is not None) else None)
     if kasa_on is not None and room.get("kasa_devices") and not superseded():
-        await _kasa_room_power(req.room_name, kasa_on)
+        await _kasa_room_power(req.room_name, kasa_on, leave=leave)
         results["kasa"] = [{"slug": s, "on": _kasa_state.get(s)} for s in room["kasa_devices"]]
 
     # Read the Hue lights back and repair any that silently didn't take. The
@@ -6472,7 +6487,10 @@ async def control_room(req: RoomStateRequest):
     # recorded: that's the room slider, which fires repeatedly while dragging and
     # would otherwise churn the record (and overwrite the scene name) on every tick.
     if req.on is False:
-        record_room_applied(req.room_name, "power", "Turned off", expect=hue_sent, on=False)
+        label = "Turned off"
+        if leave:
+            label += " except " + ", ".join(sorted(_light_label(k) for k in leave))
+        record_room_applied(req.room_name, "power", label, expect=hue_sent, on=False)
         # Exclusions are "for tonight": the room going off ends them (v3.59.0).
         _clear_room_excluded(req.room_name, "room turned off")
     elif req.r is not None and req.g is not None and req.b is not None:
@@ -6563,6 +6581,7 @@ async def room_white(req: RoomWhiteRequest):
 
 class AllControlRequest(BaseModel):
     on: bool
+    leave: list[str] = []      # device keys to skip, as RoomStateRequest.leave
 
 
 @app.post("/api/all/control")
@@ -6585,7 +6604,8 @@ async def control_all(req: AllControlRequest):
 
     for room_name in list(rooms):
         try:
-            await control_room(RoomStateRequest(room_name=room_name, on=req.on))
+            await control_room(RoomStateRequest(room_name=room_name, on=req.on,
+                                                leave=req.leave))
             touched["rooms"].append(room_name)
         except Exception as e:
             # One room failing must never abandon the rest — this is a panic
@@ -10241,18 +10261,28 @@ def _ask_room_is_on(room_name: str, lights: list) -> bool:
     return True
 
 
-async def _ask_set_power(targets: list, on: bool, except_rooms: Optional[list] = None) -> str:
+async def _ask_set_power(targets: list, on: bool, except_rooms: Optional[list] = None,
+                         except_lights: Optional[list] = None) -> str:
     rooms = _ask_targets(targets)
     skip = {_ask_room(r) for r in (except_rooms or [])}
+    # Lights this command leaves exactly as they are, in the same step (v3.73.1).
+    leave, leave_names = [], []
+    if except_lights:
+        lights = [l for l in await _ask_lights() if l["room"] in rooms]
+        for name in except_lights:
+            l = _ask_pick_light(lights, name)
+            leave.append(l["key"])
+            leave_names.append(l["name"])
+    kept = f", left {', '.join(leave_names)} as it is" if leave_names else ""
     whole_house = any(str(t).strip().lower() == ask.HOUSE for t in targets) and not skip
     if whole_house:
-        await control_all(AllControlRequest(on=bool(on)))
-        return f"Every light {'on' if on else 'off'}"
+        await control_all(AllControlRequest(on=bool(on), leave=leave))
+        return f"Every light {'on' if on else 'off'}{kept}"
     done = [r for r in rooms if r not in skip]
     for r in done:
-        await control_room(RoomStateRequest(room_name=r, on=bool(on)))
+        await control_room(RoomStateRequest(room_name=r, on=bool(on), leave=leave))
     left = f" (left {', '.join(sorted(skip))} alone)" if skip else ""
-    return f"{', '.join(done)} {'on' if on else 'off'}{left}"
+    return f"{', '.join(done)} {'on' if on else 'off'}{left}{kept}"
 
 
 async def _ask_level(room_name: str, keys: Optional[set] = None) -> Optional[int]:

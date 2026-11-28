@@ -1493,6 +1493,14 @@ supporting it would mean storing the Kasa account. `kasa.py` is the protocol onl
   - Ask sees switches in rooms as lights (`kind: "kasa"`): on/off works, a color or
     white means on (and says so), a level alone is refused. They're kept out of
     Ask's palette, exclude and light show paths.
+- **"Off except the Christmas Tree" is one step (v3.73.1).** `RoomStateRequest.leave`
+  (and `AllControlRequest.leave`) lists device keys one command skips entirely: no
+  send, no group command if a Hue light is left (the group would switch it), and
+  "Now showing" reads "Turned off except Christmas Tree". Ask's `set_power` takes
+  `except_lights` (names) for it, and its prompt says never to turn a room off and
+  then a light back on. Before this, Ask did exactly that and the tree went dark
+  for a second. Works for any light, not just Kasa; it's not an exclusion and
+  isn't remembered.
 - Scratch test (33 checks, switches faked) + a read-only check against the real switch.
 
 ## Device identify (flash to locate)
