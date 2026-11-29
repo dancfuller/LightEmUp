@@ -1604,7 +1604,8 @@ def _filter_plan_excluded(req, excluded: set) -> int:
 
 
 async def _apply_room_white(room_name: str, kelvin: int, brightness_pct: int,
-                            source: str = "app", source_detail: Optional[str] = None):
+                            source: str = "app", source_detail: Optional[str] = None,
+                            leave: frozenset = frozenset()):
     """Set every light in a room to a white color temperature at a brightness %.
     Mirrors the frontend setRoomWhite fan-out (Hue in mireds, Govee in kelvin)."""
     room = config.get("rooms", {}).get(room_name)
@@ -1616,6 +1617,7 @@ async def _apply_room_white(room_name: str, kelvin: int, brightness_pct: int,
     mireds = max(153, min(500, round(1_000_000 / max(1, kelvin))))
     bri254 = max(1, min(254, round(brightness_pct * 254 / 100)))
     skip = _room_excluded(room_name) if _honors_exclusions(source) else set()
+    skip = set(skip) | set(leave)        # this command only, e.g. lights already on
     sent = {}
     _in_bulk_hue.set(True)
     try:
@@ -1668,7 +1670,8 @@ async def _apply_room_white(room_name: str, kelvin: int, brightness_pct: int,
 
 
 async def _apply_room_color(room_name: str, r: int, g: int, b: int, brightness_pct: int,
-                            source: str = "app", source_detail: Optional[str] = None):
+                            source: str = "app", source_detail: Optional[str] = None,
+                            leave: frozenset = frozenset()):
     """Set every light in a room to one RGB color at a brightness %."""
     room = config.get("rooms", {}).get(room_name)
     if not room:
@@ -1678,6 +1681,7 @@ async def _apply_room_color(room_name: str, r: int, g: int, b: int, brightness_p
     await stop_room_storm(room_name, "room set to a solid color", restore=False)
     bri254 = max(1, min(254, round(brightness_pct * 254 / 100)))
     skip = _room_excluded(room_name) if _honors_exclusions(source) else set()
+    skip = set(skip) | set(leave)        # this command only, e.g. lights already on
     sent = {}
     _in_bulk_hue.set(True)
     try:
@@ -10328,27 +10332,55 @@ def _ask_levels_note(levels: dict) -> str:
     return " (" + ", ".join(f"{r} at {b}%" for r, b in levels.items()) + ")"
 
 
-async def _ask_set_white(targets: list, kelvin: int, brightness: Optional[int] = None) -> str:
+def _ask_light_is_on(l: dict) -> bool:
+    """Is this light on right now, as far as the Pi knows? Hue: the bridge's on flag.
+    Govee: device_state, which the background status check keeps current with
+    what the light itself reports. Kasa: its last read."""
+    if l["kind"] == "govee":
+        return ((config.get("device_state", {}) or {}).get(l["key"]) or {}).get("on") is True
+    return bool(l.get("on"))
+
+
+async def _ask_lit(rooms: list) -> tuple:
+    """(keys, names) of the lights in these rooms that are on now. For "turn on
+    the ones that are off, leave the rest" (v3.74.1): those are left out of the
+    command, so a look already on stays exactly as it is."""
+    lit = [l for l in await _ask_lights() if l["room"] in rooms and _ask_light_is_on(l)]
+    return frozenset(l["key"] for l in lit), [l["name"] for l in lit]
+
+
+def _ask_lit_note(names: list) -> str:
+    return f" (left {', '.join(names)} as they were: already on)" if names else ""
+
+
+async def _ask_set_white(targets: list, kelvin: int, brightness: Optional[int] = None,
+                         only_off: bool = False) -> str:
     rooms = _ask_targets(targets)
     k, levels = max(2000, min(6500, int(kelvin))), {}
+    leave, lit_names = await _ask_lit(rooms) if only_off else (frozenset(), [])
     for r in rooms:
         levels[r], _ = await _ask_level_for(r, brightness)
-        await _apply_room_white(r, k, levels[r], source=ASK_SOURCE, source_detail="Ask")
-    return f"{', '.join(rooms)} to {k}K{_ask_levels_note(levels)}" + _ask_excluded_note(rooms)
+        await _apply_room_white(r, k, levels[r], source=ASK_SOURCE, source_detail="Ask",
+                                leave=leave)
+    return (f"{', '.join(rooms)} to {k}K{_ask_levels_note(levels)}" + _ask_lit_note(lit_names)
+            + _ask_excluded_note(rooms))
 
 
 async def _ask_set_color(targets: list, red: int, green: int, blue: int,
-                         brightness: Optional[int] = None) -> str:
+                         brightness: Optional[int] = None, only_off: bool = False) -> str:
     rooms = _ask_targets(targets)
     rgb = tuple(max(0, min(255, int(v))) for v in (red, green, blue))
+    leave, lit_names = await _ask_lit(rooms) if only_off else (frozenset(), [])
     for r in rooms:
         if brightness is None:
             # No level asked for: keep the room's own, as the Controls color does.
-            await control_room(RoomStateRequest(room_name=r, on=True, r=rgb[0], g=rgb[1], b=rgb[2]))
+            await control_room(RoomStateRequest(room_name=r, on=True, r=rgb[0], g=rgb[1], b=rgb[2],
+                                                leave=list(leave)))
         else:
             await _apply_room_color(r, *rgb, max(1, min(100, int(brightness))),
-                                    source=ASK_SOURCE, source_detail="Ask")
-    return f"{', '.join(rooms)} to {rgb_to_hex_str(rgb)}" + _ask_excluded_note(rooms)
+                                    source=ASK_SOURCE, source_detail="Ask", leave=leave)
+    return (f"{', '.join(rooms)} to {rgb_to_hex_str(rgb)}" + _ask_lit_note(lit_names)
+            + _ask_excluded_note(rooms))
 
 
 async def _ask_set_brightness(targets: list, brightness: int) -> str:
@@ -10377,9 +10409,17 @@ def _ask_swatch_hex(entry: dict) -> str:
 async def _ask_apply_palette(targets: list, palette: Optional[str] = None,
                              category: Optional[str] = None, preset: Optional[str] = None,
                              brightness: Optional[int] = None, lights: Optional[list] = None,
-                             colors: Optional[list] = None) -> str:
+                             colors: Optional[list] = None, only_off: bool = False) -> str:
     rooms = _ask_targets(targets)
     picked = []
+    if only_off and not lights:
+        # Only the lights that are off (v3.74.1): exactly "these lights", so the
+        # same scoped path below; the ones already on are never in the plan.
+        off = [l for l in await _ask_lights()
+               if l["room"] in rooms and l["kind"] != "kasa" and not _ask_light_is_on(l)]
+        if not off:
+            return f"Every light in {', '.join(rooms)} is already on; nothing changed."
+        lights = [l["name"] for l in off]
     if lights:
         # Named lights only: each must be in one of the target rooms. The rest of
         # the room is left exactly as it is (a scoped apply, like the light card's
@@ -10585,14 +10625,22 @@ async def _ask_stop_light_show(room: Optional[str] = None) -> str:
 
 async def _ask_exclude_lights(room: str, lights: list, excluded: bool) -> str:
     room_name = _ask_room(room)
-    # A Kasa switch follows the room's power only, so there's no look to exclude it from.
-    catalog = [l for l in await _ask_lights() if l["kind"] != "kasa"]
-    picked = [_ask_pick_light(catalog, n, room_name) for n in lights]
+    # A Kasa switch follows the room's power only, so there's no look to exclude
+    # it from: say so instead of failing (v3.74.1). A failed exclusion used to
+    # leave the model running the look without it.
+    catalog = await _ask_lights()
+    every = [_ask_pick_light(catalog, n, room_name) for n in lights]
+    switches = [l["name"] for l in every if l["kind"] == "kasa"]
+    picked = [l for l in every if l["kind"] != "kasa"]
+    note = (f" ({', '.join(switches)}: a switch, only turned on or off, never given a look)"
+            if switches else "")
+    if not picked:
+        return f"{room_name}: nothing to exclude{note}"
     for l in picked:
         await room_exclude(RoomExcludeRequest(room_name=room_name, key=l["key"],
                                               excluded=bool(excluded)))
     names = ", ".join(l["name"] for l in picked)
-    return f"{room_name}: {names} {'excluded' if excluded else 'included again'}"
+    return f"{room_name}: {names} {'excluded' if excluded else 'included again'}{note}"
 
 
 async def _ask_release_exclusions(room: str) -> str:
@@ -11041,9 +11089,17 @@ async def _ask_context() -> dict:
             else:
                 look = "on"
             return f"{l['name']}: {look} at {pct}%"
-        if l["segmented"]:
-            return f"{l['name']}: segmented (colors per segment, not reported)"
         d = dev.get(l["key"]) or {}
+        if l["segmented"]:
+            # Its colors aren't reported, but its power and level are (the status
+            # check reads them every few minutes). Saying "not reported" for all of
+            # it left the model unable to tell an on light from an off one.
+            if d.get("on") is False:
+                return f"{l['name']}: off (segmented)"
+            if d.get("on") is True:
+                lvl = f" at {d['brightness']}%" if d.get("brightness") is not None else ""
+                return f"{l['name']}: on{lvl} (segmented; its colors per segment aren't reported)"
+            return f"{l['name']}: segmented, power not known"
         if not d:
             return f"{l['name']}: not known"
         if d.get("on") is False:

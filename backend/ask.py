@@ -101,10 +101,11 @@ def build_tools(mode_keys: list) -> list:
         _tool("set_white", "Set rooms to a white. 2700 is incandescent/soft white; \"cool white\" and daylight are 6500 (the app's Cool White button).",
               {"targets": _TARGETS,
                "kelvin": {"type": "integer", "minimum": 2000, "maximum": 6500},
-               "brightness": _KEEP_LEVEL, "confirmed": _CONFIRMED},
+               "brightness": _KEEP_LEVEL, "only_off": {"type": "boolean", "description": "Change only the lights that are OFF now; every light already on is left exactly as it is."}, "confirmed": _CONFIRMED},
               ["targets", "kelvin"]),
         _tool("set_color", "Set every light in rooms to one solid color.",
-              {"targets": _TARGETS, **_RGB, "brightness": _KEEP_LEVEL, "confirmed": _CONFIRMED},
+              {"targets": _TARGETS, **_RGB, "brightness": _KEEP_LEVEL,
+               "only_off": {"type": "boolean", "description": "Change only the lights that are OFF now; every light already on is left exactly as it is."}, "confirmed": _CONFIRMED},
               ["targets", "red", "green", "blue"]),
         _tool("set_brightness", "Change the brightness of rooms without changing their colors.",
               {"targets": _TARGETS, "brightness": _BRIGHTNESS, "confirmed": _CONFIRMED},
@@ -122,7 +123,7 @@ def build_tools(mode_keys: list) -> list:
                "lights": {"type": "array", "minItems": 1, "items": {"type": "string"},
                           "description": "Only these lights (exact names, in the target "
                                          "rooms); every other light keeps what it shows."},
-               "brightness": _KEEP_LEVEL, "confirmed": _CONFIRMED},
+               "brightness": _KEEP_LEVEL, "only_off": {"type": "boolean", "description": "Change only the lights that are OFF now; every light already on is left exactly as it is."}, "confirmed": _CONFIRMED},
               ["targets"]),
         _tool("start_light_show", "Start a light show in a room, or switch the mode of one "
               "that's already running. Handles a room that's off by itself.",
@@ -247,6 +248,12 @@ oranges and purples, a deep red or gold). Only ask a question when you can't tel
 WHICH light or room is meant, never about taste.
 
 Exceptions and order (tools run in the order you call them):
+- "Turn on the <room> lights but don't change the ones already on" / "just the ones \
+that are off" / "leave the ones that are on": the look with only_off: true (for a \
+plain "on", set_white 2700K with only_off). The hub knows which lights are on; never \
+pick the off ones yourself and never use exclude_lights for this.
+- If a step you meant to do first fails (an exclusion, a light that can't be found), \
+STOP. Don't do the main change without it; say what failed and ask.
 - "<room> off except <light>" / "everything off but <light>": ONE set_power with \
 except_lights. Never turn the room off and then the light back on: it would go \
 dark for a moment. The same for "on except <light>".

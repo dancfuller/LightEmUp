@@ -2603,6 +2603,19 @@ in `ask.build_tools`; the Pi runs them and returns one sentence. The input is a 
 text box: the phone keyboard's own mic does the speech-to-text, which needs no HTTPS
 and no permission prompt.
 
+**"Only the ones that are off" is the hub's call, not the model's (v3.74.1).**
+2026-11-29 16:54: "Turn the living room lights on to 100% but don't change any that
+are already on" set the whole room to 2700K, overwriting the Hex, Globe and Rope
+lights' scene. Three causes: the state told the model a segmented Govee light's
+power was "not reported" (the status check knows it), there was no "only the off
+ones" action, and the model's stand-in (exclude the tree) failed and it carried on.
+Now `set_white`, `set_color` and `apply_palette` take `only_off`: `_ask_lit` reads
+which lights are on (Hue from the bridge, Govee from `device_state`, Kasa from its
+last read) and leaves them out of that one command (`leave` on `_apply_room_white`
+/ `_apply_room_color` / `control_room`; a palette goes through the scoped lights
+path). The prompt says to use it, and to STOP when a step meant to come first
+fails. Excluding a Kasa switch is a no-op with a note, not an error.
+
 **The split is the safety argument.** `ask.py` owns the conversation and never
 touches a device. Every action is a `_ask_*` function in main.py that validates its
 names against config and then calls a path the buttons already use:
