@@ -805,7 +805,7 @@ add/edit form; `LocationCard` renders in Settings.
     the button says so.
 - **`palette-library.js` is GENERATED — never hand-edit it.** Source of truth is
   `backend/palette_library.json`; regenerate with `python tools/build-palette-library.py`
-  and commit both. It defines `PALETTE_LIBRARY` (145 palettes, variable 2–8 colors) and
+  and commit both. It defines `PALETTE_LIBRARY` (146 palettes, variable 2–8 colors) and
   `PALETTE_CATEGORIES`, and must load **before** `color-mode.js` and `schedules.js`.
 - **"Apply to: A light" (v3.73.0)** beside A room / A zone: a select of every light in
   a room (`scheduleLights` from app.js, by name, "Name · Room") and only Turn on /

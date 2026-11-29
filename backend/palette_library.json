@@ -1046,6 +1046,37 @@
    ]
   },
   {
+   "name": "Snowberry",
+   "category": "Winter",
+   "colors": [
+    [
+     255,
+     196,
+     140
+    ],
+    [
+     210,
+     0,
+     40
+    ],
+    [
+     255,
+     140,
+     0
+    ],
+    [
+     0,
+     130,
+     40
+    ],
+    [
+     255,
+     70,
+     100
+    ]
+   ]
+  },
+  {
    "name": "Christmas",
    "category": "Holidays",
    "also": [

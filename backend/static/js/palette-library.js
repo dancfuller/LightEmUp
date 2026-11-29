@@ -5,7 +5,7 @@
 // The curated palette library, shared by the browser (the room color tool's
 // palette picker) and the Pi (the scheduler's "random palette" action, which
 // fires with no browser attached). It lived inline in color-mode.js until
-// v3.17.0; two copies of 666 colors would
+// v3.17.0; two copies of 671 colors would
 // drift the first time someone added a palette, so both sides now read one file.
 //
 // A palette's `also` lists categories it is ALSO offered under (a holiday in its
@@ -58,6 +58,7 @@ const PALETTE_LIBRARY = [
   { name: "Fireside", category: "Winter", colors: [{r:255,g:120,b:40},{r:160,g:60,b:30},{r:255,g:220,b:140},{r:200,g:120,b:60}] },
   { name: "Sleigh Ride", category: "Winter", colors: [{r:200,g:60,b:60},{r:240,g:240,b:240},{r:60,g:120,b:60},{r:180,g:200,b:230}] },
   { name: "Crystal Cave", category: "Winter", colors: [{r:180,g:200,b:240},{r:140,g:160,b:220},{r:220,g:240,b:255}] },
+  { name: "Snowberry", category: "Winter", colors: [{r:255,g:196,b:140},{r:210,g:0,b:40},{r:255,g:140,b:0},{r:0,g:130,b:40},{r:255,g:70,b:100}] },
   // Holidays
   { name: "Christmas", category: "Holidays", also: ["Winter"], featured: true, colors: [{r:220,g:20,b:20},{r:0,g:120,b:0},{r:218,g:165,b:0},{r:240,g:240,b:240},{r:0,g:80,b:30}] },
   { name: "Hanukkah", category: "Holidays", also: ["Winter"], colors: [{r:65,g:105,b:225},{r:135,g:206,b:235},{r:255,g:255,b:255},{r:30,g:60,b:160}] },

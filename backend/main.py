@@ -10452,6 +10452,83 @@ async def _ask_apply_palette(targets: list, palette: Optional[str] = None,
             + _ask_excluded_note(rooms))
 
 
+# ─── Paint: colors on named lights, no AI (v3.74.0) ───────────────────────
+
+class PaintRequest(BaseModel):
+    """`tools/paint.py`'s endpoint: Ask's "these lights, these colors" path with
+    no model in between, so trying a palette someone describes costs nothing and
+    saves nothing. Give `lights` (names, as Ask matches them) and/or `room`;
+    `room` alone paints the whole room. Exactly one of `colors` / `palette`."""
+    lights: list[str] = []
+    room: Optional[str] = None
+    colors: list[str] = []            # "#RRGGBB"
+    palette: Optional[str] = None     # a library palette by exact name
+    brightness: Optional[int] = None  # omitted = keep the level they're at
+
+
+@app.post("/api/paint")
+async def paint(req: PaintRequest):
+    """Deal colors onto lights with the scheduler's dealer: neighbors differ,
+    a line follows its physical order, a segmented light runs them along its
+    segments, fixtures stay apart and the Govee color calibration applies.
+    Named lights are a scoped apply (the room's "Now showing" is left alone,
+    like Ask's); a whole room is recorded like any palette."""
+    if bool(req.colors) == bool(req.palette):
+        raise HTTPException(400, "give exactly one of colors or palette")
+    if not req.lights and not req.room:
+        raise HTTPException(400, "give lights, a room, or both")
+    if req.colors:
+        parsed = []
+        for c in req.colors:
+            h = str(c).strip().lstrip("#")
+            if len(h) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in h):
+                raise HTTPException(400, f"{c!r} isn't a #RRGGBB color")
+            parsed.append((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
+        chosen = {"name": "My Colors", "category": "custom", "featured": False, "colors": parsed}
+    else:
+        chosen = palettes.by_name(req.palette) or next(
+            (p for p in palettes.PALETTES if p["name"].lower() == req.palette.strip().lower()), None)
+        if not chosen:
+            raise HTTPException(400, f"no palette named {req.palette!r}")
+    try:
+        room = _ask_room(req.room) if req.room else None
+        catalog = [l for l in await _ask_lights()
+                   if l["kind"] != "kasa" and (room is None or l["room"] == room)]
+        picked = [_ask_pick_light(catalog, n) for n in req.lights]
+    except ask.AskError as e:
+        raise HTTPException(400, str(e))
+    level = lambda r, keys=None: _ask_level_for(r, req.brightness, keys)
+
+    if not picked:
+        b, _ = await level(room)
+        if not await _apply_room_palette(room, chosen, b, source="app", source_detail="paint"):
+            raise HTTPException(400, f"{room} has no lights a palette can use")
+        plan = _build_palette_scene(room, chosen, b)   # for the duration estimate only
+        calls = sum(len(d.groups) for d in (plan.cloud if plan else []))
+        return {"painted": [room], "levels": {room: b}, "colors": chosen["colors"],
+                "cloud_calls": calls}
+
+    levels, calls = {}, 0
+    for r in dict.fromkeys(l["room"] for l in picked):
+        keys = {l["key"] for l in picked if l["room"] == r}
+        b, kept = await level(r, keys)
+        if req.brightness is None and not kept:
+            b, _ = await level(r)
+        levels[r] = b
+        plan = _build_palette_scene(r, chosen, b)
+        if plan is None:
+            raise HTTPException(400, f"{r} has no lights a palette can use")
+        room_keys = ({f"hue:{lid}" for lid in config["rooms"][r].get("hue_light_ids", [])}
+                     | {f"govee:{s}" for s in config["rooms"][r].get("govee_devices", [])})
+        _filter_plan_excluded(plan, room_keys - keys)
+        plan.scope = next(iter(keys)) if len(keys) == 1 else f"{r}|paint|{'+'.join(sorted(keys))}"
+        plan.label, plan.source, plan.source_detail = f"Palette · {chosen['name']}", "app", "paint"
+        calls += sum(len(d.groups) for d in plan.cloud)
+        await scene_room_apply(plan)
+    return {"painted": [l["name"] for l in picked], "levels": levels,
+            "colors": chosen["colors"], "cloud_calls": calls}
+
+
 async def _ask_start_light_show(room: str, mode: Optional[str] = None) -> str:
     room_name = _ask_room(room)
     key = (mode or "walk").strip().lower()

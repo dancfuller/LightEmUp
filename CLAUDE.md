@@ -183,7 +183,7 @@ backend/
   usage_log.py         # Usage log (v3.49.0): which screens and actions each device
                        # uses. Writes usage_log.jsonl + usage_devices.json beside it
                        # (gitignored runtime data, NOT config.json, NOT in backups)
-  palette_library.json # SOURCE OF TRUTH for the 145 curated palettes, shared by the
+  palette_library.json # SOURCE OF TRUTH for the 146 curated palettes, shared by the
                        # server and (via a generated JS file) the browser
   config.json          # LOCAL ONLY (gitignored) — user config
   config.json.example  # Template for config.json
@@ -220,7 +220,7 @@ backend/
       room-map.js         # RoomMap — interactive SVG floor plan & linear layout editor
       palette-data.js     # Static color datasets for Teams/NCAA/Flags modes (PRESET_TEAMS/NCAA/FLAGS)
       palette-library.js  # GENERATED (tools/build-palette-library.py) — PALETTE_LIBRARY +
-                          # PALETTE_CATEGORIES, the 145 curated palettes. Never hand-edit;
+                          # PALETTE_CATEGORIES, the 146 curated palettes. Never hand-edit;
                           # edit backend/palette_library.json and regenerate.
       color-mode.js       # Room color tool — palette/gradient/beacon/custom/teams/ncaa/flags + apply pipeline
       light-scene.js      # LightScenePanel — the same libraries (rainbow/palette/teams/
@@ -280,7 +280,11 @@ tools/
                        # (--low: 5 colors at 10/5/2%), you dim the Hex Lights to
                        # taste, it reads their level back and writes
                        # hex_calibration*.csv (gitignored). Drives REAL lights; run
-                       # it from a terminal. Puts the room's previous look back at the end  preview/             # Read-only harness to SEE the web UI without deploying:
+                       # it from a terminal. Puts the room's previous look back at the end
+  paint.py             # Try colors on named lights NOW via POST /api/paint: no AI, no
+                       # cost, nothing saved. Drives REAL lights. The /palette skill
+                       # (.claude/skills/palette/) is the whole new-palette workflow
+  preview/             # Read-only harness to SEE the web UI without deploying:
                        # serves the working-tree frontend + proxies /api to the Pi,
                        # then screenshots it headlessly (Edge via Playwright). See
                        # tools/preview/README.md.
@@ -444,6 +448,10 @@ All endpoints are under `/api/`. Key groups:
   `DELETE /{id}`); `/api/location` — lat/lng for sunrise/sunset triggers. Config keys
   `schedules` + `location` are additive. The hub fires these on its own via a
   once-a-minute background loop — see `backend/CLAUDE.md` "Time-based schedules"
+- `/api/paint` — colors (or a library palette) on named lights or a whole room, right
+  now, through Ask's "these lights, these colors" path with no model (v3.74.0).
+  `tools/paint.py` wraps it; `.claude/skills/palette/SKILL.md` is the workflow for
+  "make me a new palette" requests (try it, then save it / add it to a schedule)
 - `/api/palettes` — the shared palette library as the *Pi* sees it (the browser has the
   same data statically in `palette-library.js`; this endpoint exists so the two copies
   can be checked for drift). `POST /api/palettes/apply` — resolve a palette action's

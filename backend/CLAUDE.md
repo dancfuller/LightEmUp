@@ -1714,6 +1714,19 @@ Absent = `"segments"` for any device with >1 segment (the pre-v3.18.0 default).
 - Endpoint: `POST /api/govee/scene-address` `{ modes: { slug: mode } }` — bulk-shaped
   because the Scenes panel's per-device buttons and its "set all" are the same call.
 
+## Paint: colors on named lights, no AI (v3.74.0)
+`POST /api/paint {lights, room, colors | palette, brightness}` is Ask's
+apply_palette-with-lights path minus the model: names resolve through `_ask_lights` /
+`_ask_pick_light` (Kasa switches excluded, they have no color), the colors are dealt by
+`_build_palette_scene`, the other lights are filtered out (`_filter_plan_excluded`)
+and the plan goes out as a scoped `scene_room_apply` (scope `<room>|paint|<keys>`), so
+"Now showing" is untouched. `room` alone paints the whole room via
+`_apply_room_palette`, which records it. Omitted brightness keeps their level. It
+returns `cloud_calls` so `tools/paint.py` can say how long the segments take. Built
+because "try a wintry scene on these three lights" from Claude Code meant looking up
+ips, macs and segment counts and hand-building a payload, and Ask (Haiku) tends to
+pick a stored palette instead of inventing one.
+
 ## Random palettes in the scheduler (v3.17.0)
 "Ten minutes before sunset, put the living room on **a** Summer palette." The action
 stores a **source, not a snapshot** — the look is resolved when it fires, which is the
