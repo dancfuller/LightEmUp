@@ -59,6 +59,9 @@ function LightCard({ light, onControl, favorites, onFavoritesChange, nicknames, 
   }, [light.state?.on, light.state?.brightness, light.state?.hue, light.state?.saturation, light.state?.xy, light.state?.color?.r, light.state?.color?.g, light.state?.color?.b, segmentBrightness]);
   const isOn = light.state?.on ?? false;
   const isReachable = light.state?.reachable ?? true;
+  // Why a silent Govee light is silent, from the Pi's status check (v3.75.0):
+  // lan_off / quiet / off_network. Only present while it's silent.
+  const silentWhy = !isReachable ? light.silent_reason : null;
   const [rechecking, setRechecking] = useState(false);
   const hasColor = light.capabilities?.has_color;
   // Any color light can offer a White (color-temperature) mode. Lights with
@@ -234,7 +237,7 @@ function LightCard({ light, onControl, favorites, onFavoritesChange, nicknames, 
             disabled={rechecking}
             title={light.type === "hue"
               ? "Ask the bridge again — use this after switching the light back on at the wall"
-              : "Re-scan the LAN for this device"}
+              : (silentWhy?.text ? `${silentWhy.text}\nTap to re-scan` : "Re-scan the LAN for this device")}
             style={{
               fontSize: 9, color: "#f87171", fontWeight: 700, textTransform: "uppercase",
               flexShrink: 0, background: "rgba(248,113,113,0.12)",
@@ -242,9 +245,11 @@ function LightCard({ light, onControl, favorites, onFavoritesChange, nicknames, 
               padding: "2px 6px", cursor: rechecking ? "wait" : "pointer",
               display: "inline-flex", alignItems: "center", gap: 4, lineHeight: 1.4,
             }}
-          >offline <span style={{ fontSize: 10 }}>{rechecking ? "…" : "↻"}</span></button>
+          >{silentWhy?.state === "lan_off" ? "LAN off" : "offline"} <span style={{ fontSize: 10 }}>{rechecking ? "…" : "↻"}</span></button>
         ) : (
-          <span style={{ fontSize: 9, color: "#f87171", fontWeight: 700, textTransform: "uppercase", flexShrink: 0 }}>offline</span>
+          <span title={silentWhy?.text || undefined}
+            style={{ fontSize: 9, color: "#f87171", fontWeight: 700, textTransform: "uppercase", flexShrink: 0 }}>
+            {silentWhy?.state === "lan_off" ? "LAN off" : "offline"}</span>
         ))}
         <button
           onClick={() => onControl(light, { on: !isOn })}
@@ -260,6 +265,19 @@ function LightCard({ light, onControl, favorites, onFavoritesChange, nicknames, 
           }} />
         </button>
       </div>
+
+      {/* Why it's silent, when the Pi could tell (v3.75.0). "Offline" alone sent
+          people to the wall switch for a bulb that had power and was refusing
+          local control, which only the Govee app can fix. */}
+      {silentWhy?.text && (
+        <div style={{
+          marginTop: -4, marginBottom: 10, padding: isMobile ? "7px 10px" : "6px 10px",
+          borderRadius: 8, fontSize: isMobile ? 11 : 12, lineHeight: 1.4,
+          background: silentWhy.state === "lan_off" ? "rgba(251,191,36,0.10)" : "rgba(248,113,113,0.08)",
+          border: `1px solid ${silentWhy.state === "lan_off" ? "rgba(251,191,36,0.35)" : "rgba(248,113,113,0.3)"}`,
+          color: silentWhy.state === "lan_off" ? "#fcd34d" : "#fca5a5",
+        }}>{silentWhy.text}</div>
+      )}
 
       {/* Exclude from the room's looks (v3.59.0). Only where the card sits in a
           ROOM (the room view passes onToggleExclude; All Lights and Favorites
@@ -625,7 +643,6 @@ function KasaLightCard({ device, nickname, onNicknameChange, onControl, isFavori
   const [editValue, setEditValue] = useState("");
   const isOn = !!device.state?.on;
   const reachable = device.state?.reachable !== false;
-  const deviceKey = `kasa:${device.slug}`;
   const displayName = nickname || device.name;
   const saveEdit = () => {
     const v = editValue.trim();

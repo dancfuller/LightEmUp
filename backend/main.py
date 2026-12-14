@@ -4435,6 +4435,8 @@ def _govee_cached_devices():
             "last_seen": entry.get("last_seen"),
             "state": {"on": None, "brightness": None, "reachable": answering},
         }
+        if not answering and _govee_silent_reason(mac):
+            dev["silent_reason"] = _govee_silent_reason(mac)    # v3.75.0
         stored = device_state.get(gv_key(mac))
         if stored:
             st = dev["state"]
@@ -4575,12 +4577,198 @@ def _govee_missed_command(name: str, sent: dict, seen: dict, since) -> Optional[
             f"didn't land. It's {now}, and nothing else has set it since")
 
 
+# ─── Why a Govee light is silent (v3.75.0) ───────────────────────────────────
+# "Not responding" covered three different problems with three different fixes,
+# and on 2026-12-03 it took an hour to tell them apart. A Govee bulb re-paired
+# with the Wi-Fi (a power cut at the wrong moment does it) comes back at a NEW
+# address with LAN Control switched OFF. The Govee app still shows it online,
+# through Govee's cloud, while it refuses every local command, so from here it
+# looked exactly like a bulb with no power. Now the status check looks for a
+# silent light by its network hardware address and says which case it is:
+#   lan_off      on the network, local-control port closed (the bulb sends
+#                ICMP port-unreachable). Only the Govee app can fix it.
+#   quiet        on the network, port not refused, just not answering. If it
+#                moved, the MAC-verified new address is adopted.
+#   off_network  not on the network at all (no power, or out of Wi-Fi reach).
+#                Claimed only for a light whose hardware address was LEARNED:
+#                a guess that finds nothing proves nothing.
+# The hardware address is learned from the Pi's ARP table whenever a light
+# answers, and kept as known_devices.govee[mac]["hw"]. Govee's device id ends
+# with it for the bulbs and the ceiling light but NOT for the spotlights, hexa or
+# rope, so the id is only a fallback guess for a light never heard from.
+_govee_diag: dict = {}        # mac -> {"state", "ip", "text"} while it's silent
+_govee_sweep_at = 0.0         # last subnet sweep (they're rate limited)
+GOVEE_SWEEP_EVERY_S = 600
+
+
+def _arp_table() -> dict:
+    """{ip: hw} for every complete entry in the Pi's neighbor table. Linux
+    only; anywhere else (a dev machine) it's empty and diagnosis is skipped."""
+    try:
+        with open("/proc/net/arp") as f:
+            rows = f.read().splitlines()[1:]
+    except OSError:
+        return {}
+    out = {}
+    for row in rows:
+        p = row.split()
+        # Flags 0x0 = incomplete/failed: nothing answered at that address.
+        if len(p) >= 4 and p[2] != "0x0" and p[3] != "00:00:00:00:00:00":
+            out[p[0]] = p[3].lower()
+    return out
+
+
+def _govee_hw_candidates(mac: str, info: dict) -> list:
+    """The hardware addresses this light could be on the network as: the learned
+    one, then the device id's last six bytes (right for some models only)."""
+    out = []
+    if info.get("hw"):
+        out.append(info["hw"].lower())
+    parts = (mac or "").lower().replace("-", ":").split(":")
+    if len(parts) == 8:
+        guess = ":".join(parts[2:])
+        if guess not in out:
+            out.append(guess)
+    return out
+
+
+def _udp_nudge(ips: list):
+    """One tiny datagram to the discard port of each address. Its only job is to
+    make the kernel resolve (or re-validate) the address, so the ARP table says
+    who is there now: a stale entry for a bulb that has gone turns 'failed'."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setblocking(False)
+        for ip in ips:
+            try:
+                s.sendto(b"", (ip, 9))
+            except OSError:
+                pass
+    finally:
+        s.close()
+
+
+def _lan_port_refuses(ip: str) -> bool:
+    """Does this address refuse Govee local control? A closed UDP port answers
+    with ICMP port-unreachable, which a CONNECTED socket reports as
+    ConnectionRefusedError. The payload is `{}`, not a command, so a light with
+    LAN Control on ignores it and sends nothing back to port 4002 to be mistaken
+    for another light's reply. Two tries: ICMP replies are rate limited."""
+    import socket
+    from discovery import GOVEE_COMMAND_PORT
+    for _ in range(2):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.8)
+        try:
+            s.connect((ip, GOVEE_COMMAND_PORT))
+            s.send(b"{}")
+            s.recv(64)
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            pass
+        finally:
+            s.close()
+    return False
+
+
+def _govee_diag_text(d: dict) -> str:
+    st, ip = d.get("state"), d.get("ip")
+    if st == "lan_off":
+        return (f"On the Wi-Fi at {ip} but refusing local control. Turn LAN Control "
+                "back on in the Govee app (the light's settings).")
+    if st == "quiet":
+        return f"On the network at {ip} but not answering LightEmUp."
+    if st == "off_network":
+        return "Not on the network: no power, or it can't reach the Wi-Fi."
+    return ""
+
+
+def _govee_silent_reason(mac: str) -> Optional[dict]:
+    d = _govee_diag.get(mac)
+    return {"state": d["state"], "ip": d.get("ip"), "text": d["text"]} if d else None
+
+
+def _govee_learn_hw(answered: list) -> bool:
+    """Record the hardware address each answering light is using. Returns
+    whether anything changed (the caller saves)."""
+    arp = _arp_table()
+    if not arp:
+        return False
+    known, changed = _known_govee(), False
+    for mac, ip in answered:
+        hw = arp.get(ip)
+        entry = known.get(mac)
+        if hw and entry is not None and entry.get("hw") != hw:
+            entry["hw"] = hw
+            changed = True
+    return changed
+
+
+async def _govee_diagnose(silent: list) -> dict:
+    """{mac: diag} for these silent lights. [(mac, info, name)] in."""
+    global _govee_sweep_at
+    if not silent or not os.path.exists("/proc/net/arp"):
+        return {}
+    cands = {mac: _govee_hw_candidates(mac, info) for mac, info, _ in silent}
+
+    def locate(arp):
+        by_hw = {hw: ip for ip, hw in arp.items()}
+        return {mac: next((by_hw[h] for h in hs if h in by_hw), None)
+                for mac, hs in cands.items()}
+
+    # Re-validate what the table claims and the addresses we last used, so an
+    # entry left over from before the light went is not taken as "it's there".
+    where = locate(_arp_table())
+    nudge = {ip for ip in where.values() if ip}
+    nudge |= {info.get("ip") for _, info, _ in silent if info.get("ip")}
+    if nudge:
+        await asyncio.to_thread(_udp_nudge, sorted(nudge))
+        await asyncio.sleep(1.5)
+        where = locate(_arp_table())
+    # Still missing: sweep the subnet once (rate limited) to find a new address.
+    if any(ip is None for ip in where.values()) and \
+            time.time() - _govee_sweep_at > GOVEE_SWEEP_EVERY_S:
+        prefixes = {info["ip"].rsplit(".", 1)[0] for _, info, _ in silent
+                    if (info.get("ip") or "").count(".") == 3}
+        if prefixes:
+            _govee_sweep_at = time.time()
+            await asyncio.to_thread(_udp_nudge, [f"{p}.{i}" for p in sorted(prefixes)
+                                                 for i in range(1, 255)])
+            await asyncio.sleep(2.5)
+            where = locate(_arp_table())
+
+    out = {}
+    for mac, info, name in silent:
+        ip = where.get(mac)
+        if ip:
+            refuses = await asyncio.to_thread(_lan_port_refuses, ip)
+            d = {"state": "lan_off" if refuses else "quiet", "ip": ip}
+            if ip != info.get("ip"):
+                # Found by its hardware address, so the new address is certain: use
+                # it. A refusing light gets it too, so the first check after LAN
+                # Control is back on reads it, with no wait for a broadcast scan.
+                log.info("Govee status check: %s is at %s now (was %s), found by its "
+                         "hardware address", name, ip, info.get("ip"))
+                info["ip"] = ip
+                schedule_save()
+        elif info.get("hw"):
+            d = {"state": "off_network", "ip": None}
+        else:
+            continue            # never learned, and the guess found nothing: no claim
+        d["text"] = _govee_diag_text(d)
+        out[mac] = d
+    return out
+
+
 async def _govee_status_check() -> dict:
     global _govee_status_prev_at
     if scene_manager.get_active_rooms():
         return {"at": _now_iso(), "skipped": "a lightning storm is running"}
     since, _govee_status_prev_at = _govee_status_prev_at, time.time()
     read, changed, missed, silent = 0, [], [], []
+    answered, silent_devs = [], []
     answering_changed = False      # a light went silent or came back: repaint badges
     for mac, info in list(_known_govee().items()):
         ip = info.get("ip")
@@ -4593,12 +4781,16 @@ async def _govee_status_check() -> dict:
             state = None
         if not state:
             silent.append(name)
+            silent_devs.append((mac, info, name))
             if mac not in _govee_silent_since:     # log the start of an outage once
                 _govee_silent_since[mac] = time.time()
                 answering_changed = True
                 log.info("Govee status check: %s stopped answering", name)
             continue
         read += 1
+        answered.append((mac, ip))
+        if _govee_diag.pop(mac, None):
+            answering_changed = True
         gone_since = _govee_silent_since.pop(mac, None)
         # A copy: _remember_observed_govee overwrites the entry with what it saw.
         prev = dict(config.get("device_state", {}).get(gv_key_for_ip(ip, mac)) or {})
@@ -4621,10 +4813,31 @@ async def _govee_status_check() -> dict:
     if changed:
         log.info("Govee status check: %d changed outside LightEmUp (%s)",
                  len(changed), ", ".join(changed))
+    # Learn each answering light's hardware address, then say WHY the silent
+    # ones are silent (v3.75.0). Logged only when a light's diagnosis changes.
+    if _govee_learn_hw(answered):
+        schedule_save()
+    try:
+        diags = await _govee_diagnose(silent_devs)
+    except Exception:
+        log.exception("Govee status check: diagnosing silent lights failed")
+        diags = {}
+    for mac, _info, name in silent_devs:
+        d, prev = diags.get(mac), _govee_diag.get(mac)
+        if d is None:
+            if _govee_diag.pop(mac, None):
+                answering_changed = True
+            continue
+        if not prev or (prev["state"], prev.get("ip")) != (d["state"], d.get("ip")):
+            answering_changed = True
+            (log.warning if d["state"] == "lan_off" else log.info)(
+                "Govee status check: %s: %s", name, d["text"])
+        _govee_diag[mac] = d
     if changed or missed or answering_changed:
         publish_event("govee")
     return {"at": _now_iso(), "read": read, "changed": changed, "missed": missed,
-            "silent": silent}
+            "silent": silent,
+            "why": {n: _govee_diag[m]["text"] for m, _i, n in silent_devs if m in _govee_diag}}
 
 
 async def _govee_status_loop():
@@ -4743,6 +4956,8 @@ async def discover_govee():
             "name": dev.get("name"),
             "last_seen": today,
         }
+        if prior.get("hw"):
+            new_entry["hw"] = prior["hw"]    # the learned hardware address (v3.75.0)
         if prior != new_entry:
             known[mac] = new_entry
             config_changed = True
@@ -4759,6 +4974,9 @@ async def discover_govee():
         dev["responding"] = True
         if dev.get("mac"):
             _govee_scan_heard[dev["mac"]] = heard_at
+            _govee_diag.pop(dev["mac"], None)        # it answered: no longer silent
+    if _govee_learn_hw([(d["mac"], d["ip"]) for d in devices if d.get("mac") and d.get("ip")]):
+        config_changed = True
 
     missing = []
     for mac, entry in known.items():
@@ -4778,6 +4996,9 @@ async def discover_govee():
             "last_seen": entry.get("last_seen"),
             "state": {"on": None, "brightness": None, "reachable": False},
         }
+        why = _govee_silent_reason(mac)
+        if why:
+            absent["silent_reason"] = why
         stored = device_state.get(gv_key(mac))
         if stored:
             st = absent["state"]
@@ -4790,7 +5011,7 @@ async def discover_govee():
             if stored.get("brightness") is not None:
                 st["brightness"] = stored["brightness"]
         devices.append(absent)
-        missing.append(entry)
+        missing.append({**entry, "silent_reason": why} if why else entry)
 
     if config_changed:
         save_config(config)

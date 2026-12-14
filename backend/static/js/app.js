@@ -2351,15 +2351,22 @@ function App() {
                     const dk = `govee:${goveeSlug(device)}`;
                     const friendlyName = GOVEE_SKU_NAMES[device.sku] || device.name || device.sku || "Unknown";
                     const name = nicknames?.[dk] || friendlyName;
-                    const meta = [device.sku, device.ip, (device.mac && device.mac !== device.ip) ? device.mac : null].filter(Boolean).join(" · ");
+                    /* Why it's silent, when the Pi could tell (v3.75.0): the
+                       reason replaces the address line, since it names the
+                       address the light is really at. */
+                    const why = device.silent_reason;
+                    const meta = why?.text
+                      ? `${device.sku ? device.sku + " · " : ""}${why.text}`
+                      : [device.sku, device.ip, (device.mac && device.mac !== device.ip) ? device.mac : null].filter(Boolean).join(" · ");
                     return (
                       <SettingsDeviceRow key={device.mac}
                         deviceKey={dk} nickname={nicknames?.[dk]} friendlyName={friendlyName}
                         meta={meta} italicName dim
-                        statusColor="#f87171" statusOpacity={1}
+                        statusColor={why?.state === "lan_off" ? "#fbbf24" : "#f87171"} statusOpacity={1}
                         /* "not responding" is a snapshot; how LONG is the part
                            that tells you whether to wait or to delete it. */
                         statusLabel={(() => {
+                          if (why?.state === "lan_off") return "LAN Control off";
                           const st = staleDevices.devices.find(d => d.key === dk);
                           return st ? `gone ${st.days} days` : "not responding";
                         })()}

@@ -1487,6 +1487,15 @@ fire-and-forget UDP by IP); `light.state.reachable === false` drives the existin
 `responding !== false` (absent devices show in the "not responding" section instead).
 Don't gate per-device UI on the live scan — the backend already assumes presence.
 
+**A silent device can carry `silent_reason` `{state, ip, text}` (v3.75.0)**: why the
+Pi thinks it's silent (`lan_off` / `quiet` / `off_network`), see `backend/CLAUDE.md`.
+The LightCard shows `text` in a note under its header (amber for `lan_off`, red
+otherwise) and its badge reads **LAN OFF** instead of OFFLINE. Settings' "not
+responding" row puts `text` where the address line was, with "LAN Control off" as the
+status. Render `text` as given; the backend writes it. `applyGoveeScan` keeps it
+because it spreads the live device. Verified with the Govee lists faked
+(`tools/preview/_shoot_lanoff.mjs`, scratch) at 390 and 1440px.
+
 ## Settings device list (app.js — `SettingsDeviceRow`)
 Settings → Hue Bridge / Govee Devices render each device through `SettingsDeviceRow`,
 which gives every device (Hue or Govee, present or missing) inline nickname editing

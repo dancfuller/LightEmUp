@@ -159,6 +159,45 @@ is built to tolerate that, and to treat IP as ephemeral:
     those orphaned references are lost. A DHCP reservation per light is still nice-to-have
     but no longer required.
 
+### Why a silent Govee light is silent (v3.75.0)
+MAC identity never was the gap. **The IP only updates when a light answers the broadcast
+scan**, and on 2026-12-02/03 two front-door bulbs didn't. A power cut (the front-door
+wall switch) pushed them into Govee's Wi-Fi pairing routine. They re-paired at new
+addresses (.76→.77, .101→.103) with **LAN Control switched OFF**, which re-pairing does.
+The Govee app still showed them online (through the cloud), they answered ping, and
+they refused every local command. "Not responding" sent everyone to the wall switch, and
+the diagnosis took an hour. The status check now says which case it is:
+- **It learns each light's network hardware address** from the Pi's ARP table
+  (`/proc/net/arp`) whenever the light answers, both in the status check and the live
+  scan, and keeps it as `known_devices.govee[mac]["hw"]`. The live scan rewrites the
+  entry wholesale, so it carries `hw` across. **Govee's device id is NOT the hardware
+  address in general:** its last six bytes match for the bulbs and the ceiling light,
+  but not for the spotlights, hexa or rope. The id is only a fallback guess
+  (`_govee_hw_candidates`).
+- **For each silent light (`_govee_diagnose`)** it finds the hardware address on the
+  network. First it re-validates the table: one tiny UDP datagram to port 9 of the
+  addresses involved (`_udp_nudge`), so a leftover entry for a bulb that's gone turns
+  'failed'. If the light is still missing, it sweeps the subnet once, rate limited to
+  every 10 min. Found → `_lan_port_refuses`: a connected UDP socket sends `{}` (not a
+  command, so a working light sends nothing back to 4002 to be mistaken for another
+  light's reply) to 4003. ICMP port-unreachable comes back as `ConnectionRefusedError`
+  (verified on the Pi: router refuses, Lampost doesn't).
+  - `lan_off`: on the network, refusing. Only the Govee app can fix it.
+  - `quiet`: on the network, not refusing, not answering.
+  - `off_network`: not found. **Claimed only when `hw` was learned**; an unconfirmed
+    guess that finds nothing makes no claim.
+- **A light found by its hardware address at a new IP gets that IP adopted**, even when
+  refusing. The address is certain, and the first check after LAN Control is back on
+  then reads it without waiting for a scan.
+- The reason (`{state, ip, text}`, text written here, not in the browser) rides on the
+  device as `silent_reason` in `/discover/govee/cached`, `/discover/govee` (absent
+  devices and `missing`) and the status check's `why`. It is in memory only (like
+  `_govee_silent_since`), cleared the moment the light answers, and logged only when
+  it changes: `grep "refusing local control"`. The light card shows it under the
+  header with a **LAN OFF** badge; Settings shows it in place of the address line.
+- Windows reports the same ICMP as `ConnectionResetError` (WinError 10054), so the
+  probe only means something on the Pi. Off Linux, `_govee_diagnose` does nothing.
+
 ## Send reliability: Govee double-send + Hue verify-and-repair (v3.10.0)
 A bulk "room off" once left a single lamp on **while its PUT logged HTTP 200**. That's
 the key insight: the bridge returns 200 as soon as it *queues* a command, so a Zigbee
