@@ -536,6 +536,7 @@ function goveeSlug(device) {
 }
 function deviceKey(device) {
   if (device.type === "kasa") return `kasa:${device.slug}`;   // v3.72.0
+  if (device.type === "aidot") return `aidot:${device.slug}`; // v3.76.0
   return device.type === "hue" ? `hue:${device.id}` : `govee:${goveeSlug(device)}`;
 }
 
@@ -555,6 +556,7 @@ function getDeviceDisplayName(device, nicknames) {
   const deviceKey_ = deviceKey(device);
   const nickname = nicknames?.[deviceKey_] || "";
   const friendlyName = device.type === "kasa" ? (device.name || "Kasa switch")
+    : device.type === "aidot" ? (device.name || "AiDot light")
     : device.type === "hue"
     ? (device.product_name || device.name || device.model || `Light ${device.id}`)
     : (GOVEE_SKU_NAMES[device.sku] || device.name || device.sku || "Govee Device");

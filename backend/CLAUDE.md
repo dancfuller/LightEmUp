@@ -1542,6 +1542,57 @@ supporting it would mean storing the Kasa account. `kasa.py` is the protocol onl
   isn't remembered.
 - Scratch test (33 checks, switches faked) + a read-only check against the real switch.
 
+## AiDot lights — a cloud key once, then local control (v3.76.0)
+The Living Room's Smart Light Stick Pro (AiDot model LK.light.A002003, color + white,
+1000–6500K) is an AiDot light. AiDot does offer Matter, but this one doesn't advertise
+it, so LightEmUp speaks AiDot's own local protocol. `aidot.py` is that protocol,
+reimplemented from AiDot's MIT-licensed python-AiDot (0.3.59). Their library isn't a
+dependency; the new dependency is `cryptography`.
+- **Local control needs each light's key, and only AiDot's cloud has it.** Settings →
+  AiDot Lights signs in ONCE (`POST /api/aidot/signin`). The Pi sends the password to
+  AiDot (RSA-encrypted as their app does), lists the account's houses and lights, and
+  keeps `aidot_account = {user_id, seed, lights: {slug: {id, aes_key, password,
+  simple_version}}}`. **The account password is never stored or logged.** `aidot_account`
+  is a credential (`_CREDENTIAL_KEYS`), so a credential-free backup leaves it out.
+  Sign in again after adding a light in the AiDot app. After that nothing touches the
+  cloud.
+- **The protocol:** TCP 10000, frames `>HhI` (magic 0x1EED, type 1) + a body,
+  AES-128-ECB under the light's key. `loginReq` then `getDevAttrReq` /
+  `setDevAttrReq` with `OnOff`, `Dimming` (1–100), `CCT` (Kelvin) or `RGBW` (packed
+  signed int). `aidot.Session` is deliberately short-lived: one connection per command
+  or read, no keepalive task to babysit. Discovery is a UDP broadcast to 6666 under a
+  fixed key and needs no login, so `_aidot_rescan` re-learns a moved IP (DHCP) by
+  device id or mac.
+- **Identity:** `known_devices.aidot[slug]` (mac slug: `{id, mac, ip, name, model, rgbw,
+  cct, cct_min, cct_max, last_seen}`), device key `aidot:<slug>`, rooms
+  `rooms[r].aidot_devices`. As with Kasa, a light in no room is driven by nothing but its
+  own controls, it's assigned in Settings (not Assign Rooms), and `update_room` keeps
+  `aidot_devices` when a request leaves it out.
+- **In a room it follows power, level, whites and single colors** (`_aidot_room`, from
+  `control_room`, `_apply_room_white`, `_apply_room_color`). A color or white implies on.
+  A level alone on a light known to be off is saved as a pending level and sent with
+  the next on, the v3.45.0 rule. Excluded lights (looks) and `leave` are honored. **A
+  scene or palette only turns it on** (`_run_scene_apply`): it isn't in the browser's
+  scene plan, maps, light shows, storms or "Now showing" yet. Not in power recovery.
+- **No read-back check:** `setDevAttrReq` is answered with the light's new attributes,
+  so a failure is known at once. On no answer `_aidot_send` rescans and retries once,
+  then records `unreachable` in Delivery health. `grep "AiDot"`.
+- **First-class like Kasa:** `_aidot_status_check` on the Govee status check's interval
+  (outside on/off and level changes logged, "stopped answering" once, "answering again
+  after N min"; publishes `aidot`); `/api/devices/stale`; Favorites; one-light power
+  schedules (`_apply_light_power`); Ask (`kind: "aidot"`, controllable by name, kept out
+  of palettes, exclusions and light shows via `_ASK_NO_PALETTE`).
+- **Endpoints:** `GET /api/aidot/devices?scan=` (`{signed_in, devices}`, each read live),
+  `POST /api/aidot/control {slug, on?, brightness?, r,g,b?, color_temp_kelvin?}`,
+  `POST /api/aidot/signin`, `POST /api/aidot/signout` (drops the keys), `DELETE
+  /api/aidot/{slug}` (known devices, keys, rooms, nickname, Favorites).
+- **Not yet proven on the real light:** that it accepts `setDevAttrReq` from this code,
+  and whether a `Dimming` alone switches it on. A read-only trial (sign-in, discovery,
+  login, a state read) worked. Scratch test (37 checks): the protocol against a fake
+  light on 127.0.0.1, and the room paths with the protocol faked.
+- **Later:** the light reports `stripAdjustCount` and `colorSync`, which may mean
+  segments. Segments, scenes and light shows would need it in the browser's scene plan.
+
 ## Device identify (flash to locate)
 `POST /api/identify` flashes one device so the user can physically find it.
 - Hue (`light_id`): sends the bridge's native `alert: "lselect"` (~15s breathe). It's

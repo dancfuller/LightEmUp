@@ -48,13 +48,15 @@ function FavoriteLightRow({ light, deviceKey, roomName, nicknames, expanded, onT
   const isReachable = light.state?.reachable ?? true;
   const nickname = nicknames?.[deviceKey] || "";
   const friendly = light.type === "kasa" ? (light.name || "Kasa switch")
+    : light.type === "aidot" ? (light.name || "AiDot light")
     : light.type === "hue"
     ? (light.product_name || light.name || light.model || `Light ${light.id}`)
     : (GOVEE_SKU_NAMES[light.sku] || light.name || light.sku || "Govee Device");
   const displayName = nickname || friendly;
   const color = getInitialColor(light);
-  const dotColor = (light.capabilities?.has_color && color)
-    ? `rgb(${color.r},${color.g},${color.b})` : "#fbbf24";
+  const aidotColor = light.type === "aidot" ? light.state?.color : null;
+  const dotColor = aidotColor ? `rgb(${aidotColor.r},${aidotColor.g},${aidotColor.b})`
+    : (light.capabilities?.has_color && color) ? `rgb(${color.r},${color.g},${color.b})` : "#fbbf24";
 
   return (
     <div style={{
@@ -121,8 +123,8 @@ function FavoriteLightRow({ light, deviceKey, roomName, nicknames, expanded, onT
   );
 }
 
-function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, kasaDevices = [], nicknames, deviceRoomMap,
-                             onControlHue, onControlGovee, onControlKasa, onToggleFavorite, renderCard,
+function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, kasaDevices = [], aidotDevices = [], nicknames, deviceRoomMap,
+                             onControlHue, onControlGovee, onControlKasa, onControlAidot, onToggleFavorite, renderCard,
                              showEmptyHint }) {
   const isMobile = useIsMobile();
   const [expandedKey, setExpandedKey] = useState(null);
@@ -133,6 +135,7 @@ function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, kasaDevices 
   hueLights.forEach(l => { byKey[`hue:${l.id}`] = l; });
   goveeDevices.forEach(d => { byKey[`govee:${goveeSlug(d)}`] = d; });
   kasaDevices.forEach(k => { byKey[`kasa:${k.slug}`] = k; });   // v3.73.0
+  aidotDevices.forEach(k => { byKey[`aidot:${k.slug}`] = k; }); // v3.76.0
 
   const entries = (favoriteKeys || []).map(key => ({ key, light: byKey[key] }));
   const found = entries.filter(e => e.light);
@@ -162,6 +165,7 @@ function FavoriteLightsBar({ favoriteKeys, hueLights, goveeDevices, kasaDevices 
   const control = (light, cmd) => {
     if (light.type === "hue") onControlHue(light, cmd);
     else if (light.type === "kasa") { if (cmd.on !== undefined) onControlKasa?.(light, cmd.on); }
+    else if (light.type === "aidot") onControlAidot?.(light, cmd);
     else onControlGovee(light, cmd);
   };
   const setAll = (on) => {

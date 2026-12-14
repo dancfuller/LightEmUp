@@ -3,3 +3,4 @@ uvicorn==0.54.0
 httpx==0.28.1
 astral==3.2  # sunrise/sunset computation for sun-relative schedules (pure-Python)
 anthropic==2.3.0  # Ask: natural-language control via Claude Haiku (v3.60.0; Haiku 5.5 since v3.62.1)
+cryptography==51.0.1  # AiDot lights: the AES key each light uses locally + the one-time sign-in (v3.76.0)

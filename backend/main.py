@@ -62,6 +62,8 @@ import presets   # team / college / flag colors, read from palette-data.js (v3.6
 import ask       # Ask: natural-language control (v3.60.0)
 import usage_log
 import kasa      # TP-Link Kasa switches, local protocol (v3.72.0)
+import aidot     # AiDot (Linkind) Wi-Fi lights, local protocol (v3.76.0)
+import httpx
 from fastapi import Request
 from version import __version__ as APP_VERSION, GIT_HASH, GIT_DATE, version_string
 import segment_state
@@ -87,6 +89,10 @@ DEFAULT_CONFIG = {
     "govee_api_key": None,
     "anthropic_api_key": None,   # Ask (v3.60.0): a credential — never echoed, and a
                                  # backup export strips it like the other two
+    "aidot_account": None,       # AiDot lights (v3.76.0): a credential. { user_id, seed,
+                                 # lights: { slug: { id, aes_key, password,
+                                 # simple_version } } } — each light's local key, fetched
+                                 # once by signing in. The account password is never kept
     "ask_usage": {},             # Ask's daily count and monthly cost tally; runtime
                                  # state, so _SETTING_INTERNAL
     "rooms": {},
@@ -120,6 +126,9 @@ DEFAULT_CONFIG = {
                         # { slug: { mac, ip, alias, model, last_seen } }. Seen on the
                         # LAN is not controlled: only a switch in a room's
                         # kasa_devices is ever driven by a room, zone or schedule
+        "aidot": {},    # AiDot lights (v3.76.0), keyed by mac slug: { slug: { id, mac,
+                        # ip, name, model, rgbw, cct, cct_min, cct_max, last_seen } }.
+                        # Their keys live in aidot_account (a credential), not here
     },
     "device_state": {},  # "govee:<ip>" → last state set via LightEmUp:
                           # { on, brightness, r, g, b, color_temp_kelvin, updated_at }
@@ -1645,6 +1654,8 @@ async def _apply_room_white(room_name: str, kelvin: int, brightness_pct: int,
                 color_temp_kelvin=kelvin))
             govee_sent[ip] = (True, room_name)
     _kasa_room_power_soon(room_name, True, f"{room_name} set to white")
+    _aidot_room_soon(room_name, on=True, brightness=brightness_pct, kelvin=kelvin,
+                     why=f"{room_name} set to white", skip=frozenset(skip))
     # Power-only read-back, the same one control_room registers. This path used to
     # skip it purely because it was written for the scheduler; a white preset is
     # just as capable of not landing.
@@ -1708,6 +1719,8 @@ async def _apply_room_color(room_name: str, r: int, g: int, b: int, brightness_p
                 ip=ip, mac=slug, on=True, brightness=brightness_pct, r=r, g=g, b=b))
             govee_sent[ip] = (True, room_name)
     _kasa_room_power_soon(room_name, True, f"{room_name} set to a color")
+    _aidot_room_soon(room_name, on=True, brightness=brightness_pct, color=(r, g, b),
+                     why=f"{room_name} set to a color", skip=frozenset(skip))
     schedule_govee_verify(govee_sent)
     record_room_applied(room_name, "color", "Solid color", swatches=[[r, g, b]],
                         source=source, source_detail=source_detail, expect=sent)
@@ -3719,6 +3732,10 @@ async def _apply_light_power(key: str, on: bool, why: str = "") -> bool:
     kind, _, ident = (key or "").partition(":")
     if kind == "kasa":
         return await _kasa_switch(ident, on, why)
+    if kind == "aidot":
+        ok = await _aidot_send(ident, on=on, why=why)
+        publish_event("aidot")
+        return ok
     if kind == "hue":
         res = await control_hue_light(HueLightStateRequest(light_id=ident, on=on))
         return bool(res.get("success"))
@@ -3738,6 +3755,8 @@ def _light_label(key: str) -> str:
     kind, _, ident = (key or "").partition(":")
     if kind == "kasa":
         return _kasa_name(ident)
+    if kind == "aidot":
+        return _aidot_name(ident)
     return _device_label(key, key)
 
 
@@ -4321,6 +4340,7 @@ class RoomConfig(BaseModel):
     hue_light_ids: list[str] = []
     govee_devices: list[str] = []  # list of Govee mac slugs (see gv_slug)
     kasa_devices: list[str] = []   # Kasa switch mac slugs (v3.72.0); absent = keep
+    aidot_devices: list[str] = []  # AiDot light mac slugs (v3.76.0); absent = keep
 
 class RoomStateRequest(BaseModel):
     room_name: str
@@ -4862,6 +4882,12 @@ async def _govee_status_loop():
             raise
         except Exception:
             log.exception("Kasa status check failed")
+        try:
+            await _aidot_status_check()       # and AiDot (v3.76.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("AiDot status check failed")
 
 
 class GoveeStatusRefreshRequest(BaseModel):
@@ -5368,6 +5394,8 @@ async def _defer_room_level(room_name: str, room: dict, pct: int) -> dict:
         dimmed.append(lid)
     for slug in room.get("govee_devices", []):
         set_pending_brightness(f"govee:{slug}", pct)
+    for slug in room.get("aidot_devices") or []:        # v3.76.0
+        set_pending_brightness(f"aidot:{slug}", pct)
     if dimmed:
         log.info("Room %r: shown as off, but %d Hue light(s) are on — set the level on "
                  "those now", room_name, len(dimmed))
@@ -6219,9 +6247,13 @@ async def update_room(room: RoomConfig):
     # v3.72.0) must not unassign the room's Kasa switches by omission.
     kasa_ids = (room.kasa_devices if "kasa_devices" in room.model_fields_set
                 else (config["rooms"].get(room.name) or {}).get("kasa_devices") or [])
+    aidot_ids = (room.aidot_devices if "aidot_devices" in room.model_fields_set
+                 else (config["rooms"].get(room.name) or {}).get("aidot_devices") or [])
     entry = {"hue_light_ids": room.hue_light_ids, "govee_devices": room.govee_devices}
     if kasa_ids:
         entry["kasa_devices"] = list(dict.fromkeys(kasa_ids))
+    if aidot_ids:
+        entry["aidot_devices"] = list(dict.fromkeys(aidot_ids))
     config["rooms"][room.name] = entry
     save_config(config)
     return {"success": True}
@@ -6413,6 +6445,383 @@ async def kasa_control(req: KasaControlRequest):
     ok = await _kasa_switch(req.slug, req.on, "its own button")
     publish_event("kasa")
     return {"success": ok, "on": _kasa_state.get(req.slug)}
+
+
+# ─── AiDot lights (v3.76.0) ─────────────────────────────────────────────────
+# An AiDot (Linkind) Wi-Fi light: power, level, a color and a white, driven over
+# its own local protocol (aidot.py: TCP 10000, AES under the light's key). The keys
+# come from the AiDot account, ONCE: Settings → AiDot Lights signs in, keeps each
+# light's key and password in `aidot_account` (a credential) and forgets the
+# account password. Identity is the mac slug (known_devices.aidot); the IP is DHCP
+# and is re-found by AiDot's discovery broadcast when a command gets no answer.
+# In a room it follows the room's power, level, whites and single colors; a scene
+# or palette only turns it on (scene plans, light shows and storms know Hue and
+# Govee only). Every command is a logged-in TCP session, so a failure is known at
+# once: no read-back check.
+_aidot_state: dict = {}         # slug → last known {on, brightness, color, color_temp}
+_aidot_silent_since: dict = {}  # slug → when the status check first found it silent
+
+
+def _aidot_known() -> dict:
+    return config.setdefault("known_devices", {}).setdefault("aidot", {})
+
+
+def _aidot_account() -> dict:
+    return config.get("aidot_account") or {}
+
+
+def _aidot_name(slug: str) -> str:
+    return ((config.get("nicknames") or {}).get(f"aidot:{slug}")
+            or (_aidot_known().get(slug) or {}).get("name") or "AiDot light")
+
+
+def _aidot_light(slug: str) -> Optional[dict]:
+    """What the protocol needs for one light (its id, key and password), or None
+    when the Pi has no key for it (never signed in, or signed out)."""
+    keys = (_aidot_account().get("lights") or {}).get(slug)
+    info = _aidot_known().get(slug)
+    if not keys or not info:
+        return None
+    return {**keys, "id": keys.get("id") or info.get("id")}
+
+
+def _aidot_seen(slug: str, ip: Optional[str] = None) -> bool:
+    """Note that a light answered (and where). True when config changed."""
+    info = _aidot_known().get(slug)
+    if info is None:
+        return False
+    changed = bool(ip) and info.get("ip") != ip
+    if changed:
+        log.info("AiDot: %s is at %s now (was %s)", _aidot_name(slug), ip, info.get("ip"))
+        info["ip"] = ip
+    # last_seen feeds "gone N days"; refreshed at most daily, like Kasa's.
+    if changed or not info.get("last_seen") or (_days_since(info.get("last_seen")) or 0) >= 1:
+        info["last_seen"] = _now_iso()
+        changed = True
+    return changed
+
+
+async def _aidot_rescan() -> int:
+    """Broadcast for AiDot lights and adopt any known one's new address.
+    Returns how many known lights answered."""
+    uid = str(_aidot_account().get("user_id") or "0")
+    try:
+        found = await aidot.discover(uid)
+    except OSError as e:
+        log.warning("AiDot: discovery failed: %s", e)
+        return 0
+    by_id = {info.get("id"): slug for slug, info in _aidot_known().items()}
+    save, seen = False, 0
+    for dev_id, d in found.items():
+        slug = by_id.get(dev_id) or aidot.slug(d.get("mac"))
+        if slug in _aidot_known():
+            seen += 1
+            save = _aidot_seen(slug, d["ip"]) or save
+    if save:
+        schedule_save()
+    return seen
+
+
+def _aidot_cmd_text(attr: dict) -> str:
+    bits = []
+    if "OnOff" in attr:
+        bits.append("on" if attr["OnOff"] else "off")
+    if "Dimming" in attr:
+        bits.append(f"{attr['Dimming']}%")
+    if "RGBW" in attr:
+        r, g, b, _w = aidot.unpack_rgbw(attr["RGBW"])
+        bits.append("#%02X%02X%02X" % (r, g, b))
+    if "CCT" in attr:
+        bits.append(f"{attr['CCT']}K")
+    return " ".join(bits) or "nothing"
+
+
+async def _aidot_send(slug: str, *, on: Optional[bool] = None, brightness: Optional[int] = None,
+                      color: Optional[tuple] = None, kelvin: Optional[int] = None,
+                      why: str = "") -> bool:
+    """Send one command to one light; one rescan + retry if it didn't answer (DHCP).
+    A color and a white are exclusive (color wins). Never raises."""
+    light = _aidot_light(slug)
+    info = _aidot_known().get(slug) or {}
+    name = _aidot_name(slug)
+    if not light:
+        log.warning("AiDot: %s has no key — sign in again in Settings%s", name,
+                    f" ({why})" if why else "")
+        return False
+    if kelvin is not None:
+        kelvin = max(int(info.get("cct_min") or 2700), min(int(info.get("cct_max") or 6500), int(kelvin)))
+    rgb = None if color is None else {"r": color[0], "g": color[1], "b": color[2]}
+    attr = aidot.attrs_for(on=on, brightness=brightness, color=rgb,
+                           color_temp=None if rgb else kelvin)
+    if not attr:
+        return True
+    uid = str(_aidot_account().get("user_id") or "")
+    try:
+        ip = info.get("ip")
+        ok = False
+        if ip:
+            ok, _ = await aidot.send(light, uid, ip, attr)
+        if not ok:
+            await _aidot_rescan()
+            ip2 = (_aidot_known().get(slug) or {}).get("ip")
+            if ip2:
+                ok, _ = await aidot.send(light, uid, ip2, attr)
+    except Exception as e:      # a light must never break a room
+        log.warning("AiDot: %s failed: %s", name, e)
+        ok = False
+    text = _aidot_cmd_text(attr)
+    if ok:
+        st = _aidot_state.setdefault(slug, {})
+        st.update(aidot.state_from_attr(attr))
+        if "RGBW" in attr:
+            st.pop("color_temp", None)
+        elif "CCT" in attr:
+            st.pop("color", None)
+        if _aidot_seen(slug):
+            schedule_save()
+        log.info("AiDot: %s set %s%s", name, text, f" ({why})" if why else "")
+    else:
+        log.warning("AiDot: %s did not answer — not set %s%s", name, text,
+                    f" ({why})" if why else "")
+        record_repair(f"aidot:{slug}", name, "unreachable")   # Delivery health
+    return ok
+
+
+async def _aidot_room(room_name: str, *, on: Optional[bool] = None,
+                      brightness: Optional[int] = None, color: Optional[tuple] = None,
+                      kelvin: Optional[int] = None, why: str = "",
+                      skip: frozenset = frozenset()) -> list:
+    """A room's AiDot lights follow a room command. `skip` holds device keys this
+    command leaves alone (excluded for a look, or "except …"). A level alone on a
+    light that's off is kept for its next power-on, as Hue and Govee do, rather
+    than switching it on. Never raises."""
+    room = (config.get("rooms") or {}).get(room_name) or {}
+    if on is None and (color is not None or kelvin is not None):
+        on = True                     # a color or a white turns the room on
+    out = []
+    for slug in room.get("aidot_devices") or []:
+        key = f"aidot:{slug}"
+        if key in skip:
+            continue
+        bri = brightness
+        if bri is not None and on is None and color is None and kelvin is None \
+                and (_aidot_state.get(slug) or {}).get("on") is False:
+            set_pending_brightness(key, bri)
+            continue
+        if bri is not None:
+            set_pending_brightness(key, None)
+        elif on is True:
+            bri = pending_brightness(key)
+            if bri is not None:
+                set_pending_brightness(key, None, applied=True)
+        ok = await _aidot_send(slug, on=on, brightness=bri, color=color, kelvin=kelvin,
+                               why=why or room_name)
+        out.append({"slug": slug, "success": ok})
+    if out:
+        publish_event("aidot")
+    return out
+
+
+def _aidot_room_soon(room_name: str, **kw) -> None:
+    """Fire-and-forget form for paths that mustn't wait on a TCP round trip (a
+    silent light costs a few seconds and a rescan)."""
+    if ((config.get("rooms") or {}).get(room_name) or {}).get("aidot_devices"):
+        asyncio.create_task(_aidot_room(room_name, **kw))
+
+
+async def _aidot_read(slug: str) -> Optional[dict]:
+    light = _aidot_light(slug)
+    ip = (_aidot_known().get(slug) or {}).get("ip")
+    if not light or not ip:
+        return None
+    return await aidot.get_state(light, str(_aidot_account().get("user_id") or ""), ip)
+
+
+async def _aidot_status_check() -> dict:
+    """Read every AiDot light the Pi has a key for, alongside the Govee status
+    check: a change made by the AiDot app, Alexa or Google shows on open pages,
+    and a light that stops answering is logged once, then again when it's back."""
+    slugs = [s for s in _aidot_known() if _aidot_light(s)]
+    if not slugs:
+        return {"read": 0, "changed": []}
+    states = []
+    for s in slugs:                       # one at a time: a light holds few sessions
+        states.append(await _aidot_read(s))
+    if any(st is None for st in states):
+        await _aidot_rescan()             # a moved light answers at its new address
+        for i, s in enumerate(slugs):
+            if states[i] is None:
+                states[i] = await _aidot_read(s)
+    changed, notes, save = [], [], False
+    for s, st in zip(slugs, states):
+        name = _aidot_name(s)
+        if st is None:
+            if s not in _aidot_silent_since:
+                _aidot_silent_since[s] = time.time()
+                log.info("AiDot status check: %s stopped answering", name)
+                changed.append(name)
+            continue
+        save = _aidot_seen(s) or save
+        before = dict(_aidot_state.get(s) or {})
+        _aidot_state[s] = {**before, **st}
+        if s in _aidot_silent_since:
+            mins = round((time.time() - _aidot_silent_since.pop(s)) / 60)
+            log.info("AiDot status check: %s answering again after %d min, now %s",
+                     name, mins, "on" if st.get("on") else "off")
+            changed.append(name)
+        elif before.get("on") is not None and before.get("on") != st.get("on"):
+            notes.append(f"{name}: {'on' if before['on'] else 'off'} → {'on' if st.get('on') else 'off'}")
+            changed.append(name)
+        elif before.get("brightness") is not None and st.get("brightness") is not None \
+                and abs(before["brightness"] - st["brightness"]) > 2 and st.get("on"):
+            notes.append(f"{name}: {before['brightness']}% → {st['brightness']}%")
+            changed.append(name)
+    if notes:
+        log.info("AiDot status check: %d changed outside LightEmUp (%s)", len(notes), ", ".join(notes))
+    if save:
+        schedule_save()
+    if changed:
+        publish_event("aidot")
+    return {"read": sum(1 for x in states if x), "changed": changed}
+
+
+def _aidot_device_row(slug: str, st: Optional[dict]) -> dict:
+    k = _aidot_known().get(slug) or {}
+    last = _aidot_state.get(slug) or {}
+    state = {**last, **(st or {})}
+    return {"type": "aidot", "slug": slug, "mac": k.get("mac"), "ip": k.get("ip"),
+            "name": k.get("name") or "AiDot light", "model": k.get("model", ""),
+            "rgbw": bool(k.get("rgbw")), "cct": bool(k.get("cct")),
+            "cct_min": k.get("cct_min") or 2700, "cct_max": k.get("cct_max") or 6500,
+            "has_key": bool(_aidot_light(slug)),
+            "responding": bool(st),
+            "state": {"on": bool(state.get("on")),
+                      "brightness": state.get("brightness"),
+                      "color": state.get("color"),
+                      "color_temp": state.get("color_temp"),
+                      "reachable": bool(st)}}
+
+
+@app.get("/api/aidot/devices")
+async def aidot_devices(scan: bool = False):
+    """Every AiDot light the Pi knows, each read live (one logged-in TCP round
+    trip each, in turn). `scan=true` broadcasts first, to find moved lights."""
+    if scan:
+        await _aidot_rescan()
+    out = []
+    for s in list(_aidot_known()):
+        st = await _aidot_read(s)
+        if st:
+            _aidot_state[s] = {**(_aidot_state.get(s) or {}), **st}
+            _aidot_silent_since.pop(s, None)
+            if _aidot_seen(s):
+                schedule_save()
+        out.append(_aidot_device_row(s, st))
+    return {"signed_in": bool(_aidot_account().get("lights")), "devices": out}
+
+
+class AidotSignInRequest(BaseModel):
+    email: str
+    password: str
+    country: str = "United States"
+    region: str = "us"
+
+
+@app.post("/api/aidot/signin")
+async def aidot_signin(req: AidotSignInRequest):
+    """Sign in to the AiDot account ONCE to fetch each light's key and password.
+    The account password goes to AiDot in this request and is never stored or
+    logged. Lights already known keep their rooms and names."""
+    acct = dict(_aidot_account())
+    seed = acct.get("seed") or aidot.new_terminal_seed()
+    try:
+        res = await aidot.cloud_fetch(req.email.strip(), req.password, seed=seed,
+                                      country=req.country, region=req.region)
+    except aidot.AidotError as e:
+        log.warning("AiDot: sign-in refused: %s", e)
+        raise HTTPException(400, str(e))
+    except httpx.HTTPError as e:
+        log.warning("AiDot: sign-in couldn't reach AiDot: %s", type(e).__name__)
+        raise HTTPException(502, "Couldn't reach AiDot's servers. Try again in a minute.")
+    known = _aidot_known()
+    keys = {}
+    for L in res["lights"]:
+        slug = aidot.slug(L["mac"])
+        if not slug:
+            continue
+        keys[slug] = {"id": L["id"], "aes_key": L["aes_key"], "password": L["password"],
+                      "simple_version": L.get("simple_version")}
+        old = known.get(slug) or {}
+        known[slug] = {**old, "id": L["id"], "mac": L["mac"], "name": L["name"] or old.get("name", ""),
+                       "model": L["model"], "rgbw": L["rgbw"], "cct": L["cct"],
+                       "cct_min": L["cct_min"], "cct_max": L["cct_max"],
+                       "ip": old.get("ip") or L.get("ip")}
+    config["aidot_account"] = {"user_id": res["user_id"], "seed": seed, "lights": keys}
+    save_config(config)
+    await _aidot_rescan()
+    log.info("AiDot: signed in, keys for %d light(s): %s", len(keys),
+             ", ".join(_aidot_name(s) for s in keys) or "none")
+    publish_event("aidot")
+    return {"success": True, "lights": len(keys)}
+
+
+@app.post("/api/aidot/signout")
+async def aidot_signout():
+    """Drop every AiDot key. The lights stay listed (and in their rooms) but
+    can't be driven until the next sign-in."""
+    config["aidot_account"] = None
+    save_config(config)
+    log.info("AiDot: signed out, keys removed")
+    publish_event("aidot")
+    return {"success": True}
+
+
+@app.delete("/api/aidot/{slug}")
+async def aidot_forget(slug: str):
+    """Forget a light: out of known devices, the keys, every room, its nickname
+    and Favorites. Signing in again brings it back if it's still on the account."""
+    if slug not in _aidot_known():
+        raise HTTPException(404, "Unknown AiDot light")
+    key = f"aidot:{slug}"
+    _aidot_known().pop(slug, None)
+    ((config.get("aidot_account") or {}).get("lights") or {}).pop(slug, None)
+    for room in (config.get("rooms") or {}).values():
+        if slug in (room.get("aidot_devices") or []):
+            room["aidot_devices"] = [x for x in room["aidot_devices"] if x != slug]
+            if not room["aidot_devices"]:
+                room.pop("aidot_devices")
+    (config.get("nicknames") or {}).pop(key, None)
+    if key in (config.get("favorite_lights") or []):
+        config["favorite_lights"] = [k for k in config["favorite_lights"] if k != key]
+    _aidot_state.pop(slug, None)
+    _aidot_silent_since.pop(slug, None)
+    log.info("AiDot: forgot %s", slug)
+    save_config(config)
+    publish_event("config")
+    return {"success": True}
+
+
+class AidotControlRequest(BaseModel):
+    slug: str
+    on: Optional[bool] = None
+    brightness: Optional[int] = None          # percent
+    r: Optional[int] = None
+    g: Optional[int] = None
+    b: Optional[int] = None
+    color_temp_kelvin: Optional[int] = None
+
+
+@app.post("/api/aidot/control")
+async def aidot_control(req: AidotControlRequest):
+    if req.slug not in _aidot_known():
+        raise HTTPException(404, "Unknown AiDot light")
+    color = (req.r, req.g, req.b) if None not in (req.r, req.g, req.b) else None
+    ok = await _aidot_send(req.slug, on=req.on, brightness=req.brightness, color=color,
+                           kelvin=req.color_temp_kelvin, why="its own card")
+    if ok and req.brightness is not None:
+        set_pending_brightness(f"aidot:{req.slug}", None)
+    publish_event("aidot")
+    return {"success": ok, "state": _aidot_device_row(req.slug, None)["state"]}
 
 
 @app.delete("/api/rooms/{room_name}")
@@ -6685,6 +7094,13 @@ async def control_room(req: RoomStateRequest):
         await _kasa_room_power(req.room_name, kasa_on, leave=leave)
         results["kasa"] = [{"slug": s, "on": _kasa_state.get(s)} for s in room["kasa_devices"]]
 
+    # AiDot lights take the whole command: power, level and color (v3.76.0).
+    if room.get("aidot_devices") and not superseded() and (
+            req.on is not None or req.brightness is not None or req.r is not None):
+        rgb = (req.r, req.g, req.b) if None not in (req.r, req.g, req.b) else None
+        results["aidot"] = await _aidot_room(req.room_name, on=req.on, brightness=req.brightness,
+                                             color=rgb, skip=frozenset(skip))
+
     # Read the Hue lights back and repair any that silently didn't take. The
     # drain runs as a background task so the caller isn't held for the settle.
     schedule_hue_verify(hue_sent, since=hue_since)
@@ -6747,7 +7163,8 @@ async def room_exclude(req: RoomExcludeRequest):
     if room is None:
         raise HTTPException(404, f"Room '{req.room_name}' not found")
     members = ({f"hue:{lid}" for lid in room.get("hue_light_ids", [])}
-               | {f"govee:{s}" for s in room.get("govee_devices", [])})
+               | {f"govee:{s}" for s in room.get("govee_devices", [])}
+               | {f"aidot:{s}" for s in room.get("aidot_devices") or []})   # v3.76.0
     if req.key not in members:
         raise HTTPException(400, f"'{req.key}' is not in '{req.room_name}'")
     store = config.setdefault("room_excluded", {})
@@ -7490,6 +7907,16 @@ async def get_stale_devices():
                         "name": _kasa_name(slug), "room": room,
                         "since": info.get("last_seen"), "days": days})
 
+    # AiDot (v3.76.0): last_seen is stamped by any answer, at most daily.
+    for slug, info in _aidot_known().items():
+        days = _days_since(info.get("last_seen"))
+        if days is not None and days >= STALE_MISSING_DAYS:
+            room = next((r for r, rm in (config.get("rooms") or {}).items()
+                         if slug in (rm.get("aidot_devices") or [])), None)
+            out.append({"kind": "aidot", "key": f"aidot:{slug}", "slug": slug,
+                        "name": _aidot_name(slug), "room": room,
+                        "since": info.get("last_seen"), "days": days})
+
     out.sort(key=lambda d: -d["days"])
     return {"threshold_days": STALE_MISSING_DAYS, "count": len(out), "devices": out}
 
@@ -8005,6 +8432,10 @@ async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False)
     # (v3.72.0). A scoped (one-light) apply is not about the room.
     if not req.scope and not getattr(req, "animate_only", False):
         _kasa_room_power_soon(room, True, f"{room} scene")
+        # AiDot lights aren't in scene plans yet (v3.76.0): a whole-room look only
+        # turns them on, keeping their own color, unless excluded.
+        _aidot_room_soon(room, on=True, why=f"{room} scene",
+                         skip=frozenset(_room_excluded(room) if _honors_exclusions(req.source) else ()))
     # Suppress the noisy per-call device events for this task's context; we emit
     # one "config" refresh at the end instead.
     _suppress_publish.set(True)
@@ -8955,6 +9386,7 @@ async def get_config():
         "hue_paired": bool(config.get("hue_username")),
         "govee_api_key_set": bool(config.get("govee_api_key")),
         "anthropic_api_key_set": bool(config.get("anthropic_api_key")),   # Ask, v3.60.0
+        "aidot_signed_in": bool(_aidot_account().get("lights")),           # v3.76.0
         "rooms": config.get("rooms", {}),
         "nicknames": config.get("nicknames", {}),
         "room_layouts": config.get("room_layouts", {}),
@@ -8993,7 +9425,7 @@ SUPPORTED_SCHEMA = 2     # highest config schema_version this build understands
 
 # Credentials, not preferences. hue_username is a bridge token: without it a
 # restore can't talk to the bridge until someone physically presses its button.
-_CREDENTIAL_KEYS = ("hue_username", "govee_api_key", "anthropic_api_key")
+_CREDENTIAL_KEYS = ("hue_username", "govee_api_key", "anthropic_api_key", "aidot_account")
 
 
 def _deep_copy(obj):
@@ -9088,7 +9520,8 @@ _SETTING_LABELS = {
     "segment_fill_modes": "Segment fill modes",
     "device_modes": "Device control modes",
     "ui_prefs": "Interface preferences",
-    "known_devices": "Known Govee and Kasa devices",
+    "known_devices": "Known Govee, Kasa and AiDot devices",
+    "aidot_account": "AiDot light keys",
     "hue_bridge_ip": "Hue Bridge",
     "hue_username": "Hue Bridge pairing",
     "govee_api_key": "Govee API key",
@@ -9119,7 +9552,7 @@ def _render_setting(key: str, value):
                 "resume_always": "Always resume",
                 "off": "Do nothing"}.get(mode, mode)
     if key == "known_devices":
-        return len((value or {}).get("govee") or {}) + len((value or {}).get("kasa") or {})
+        return sum(len((value or {}).get(k) or {}) for k in ("govee", "kasa", "aidot"))
     if key == "govee_status_refresh_min":
         return f"every {value} min" if value else "off"
     if isinstance(value, (dict, list)):
@@ -9577,7 +10010,7 @@ def _validate_schedule_action(action: dict):
         # whites and colors are dealt and recorded per room).
         if atype != "power":
             raise HTTPException(400, "a single light can only be turned on or off")
-        if str(action["light"]).partition(":")[0] not in ("hue", "govee", "kasa"):
+        if str(action["light"]).partition(":")[0] not in ("hue", "govee", "kasa", "aidot"):
             raise HTTPException(400, "unknown light")
     elif action.get("zone"):
         if atype == "scene":
@@ -10454,7 +10887,18 @@ async def _ask_lights() -> list:
             out.append({"key": f"kasa:{slug}", "name": _kasa_name(slug), "room": room_name,
                         "kind": "kasa", "slug": slug, "on": bool(_kasa_state.get(slug)),
                         "segmented": False})
+        for slug in room.get("aidot_devices") or []:         # v3.76.0
+            out.append({"key": f"aidot:{slug}", "name": _aidot_name(slug), "room": room_name,
+                        "kind": "aidot", "slug": slug,
+                        "on": bool((_aidot_state.get(slug) or {}).get("on")),
+                        "segmented": False})
     return out
+
+
+# Light kinds a palette, a scoped paint or a light show can't place a color on yet:
+# scene plans know Hue and Govee only. Kasa never has a color; AiDot does, but only
+# room whites/colors/levels and its own card reach it (v3.76.0).
+_ASK_NO_PALETTE = ("kasa", "aidot")
 
 
 def _ask_pick_light(lights: list, name: str, room: Optional[str] = None) -> dict:
@@ -10637,7 +11081,7 @@ async def _ask_apply_palette(targets: list, palette: Optional[str] = None,
         # Only the lights that are off (v3.74.1): exactly "these lights", so the
         # same scoped path below; the ones already on are never in the plan.
         off = [l for l in await _ask_lights()
-               if l["room"] in rooms and l["kind"] != "kasa" and not _ask_light_is_on(l)]
+               if l["room"] in rooms and l["kind"] not in _ASK_NO_PALETTE and not _ask_light_is_on(l)]
         if not off:
             return f"Every light in {', '.join(rooms)} is already on; nothing changed."
         lights = [l["name"] for l in off]
@@ -10646,7 +11090,7 @@ async def _ask_apply_palette(targets: list, palette: Optional[str] = None,
         # the room is left exactly as it is (a scoped apply, like the light card's
         # scene panel), so nothing is re-dealt and the room's record stays put.
         # A Kasa switch has no color to paint (v3.73.0).
-        catalog = [l for l in await _ask_lights() if l["room"] in rooms and l["kind"] != "kasa"]
+        catalog = [l for l in await _ask_lights() if l["room"] in rooms and l["kind"] not in _ASK_NO_PALETTE]
         picked = [_ask_pick_light(catalog, n) for n in lights]
     if sum(1 for v in (palette, category, preset, colors) if v) != 1:
         raise ask.AskError("Give exactly one of palette, category, preset or colors.")
@@ -10754,7 +11198,7 @@ async def paint(req: PaintRequest):
     try:
         room = _ask_room(req.room) if req.room else None
         catalog = [l for l in await _ask_lights()
-                   if l["kind"] != "kasa" and (room is None or l["room"] == room)]
+                   if l["kind"] not in _ASK_NO_PALETTE and (room is None or l["room"] == room)]
         picked = [_ask_pick_light(catalog, n) for n in req.lights]
     except ask.AskError as e:
         raise HTTPException(400, str(e))
@@ -10805,7 +11249,7 @@ async def _ask_start_light_show(room: str, mode: Optional[str] = None) -> str:
     # Segmented lights hold still by default and excluded lights are left out, so
     # a room of nothing else has nothing to move. Say so rather than start a show
     # that stops itself.
-    mine = [l for l in lights if l["room"] == room_name and l["kind"] != "kasa"]
+    mine = [l for l in lights if l["room"] == room_name and l["kind"] not in _ASK_NO_PALETTE]
     held = _lightshow_cfg(room_name).get("segmented", "hold") == "hold"
     movable = [l for l in mine if l["key"] not in _room_excluded(room_name)
                and not (held and l["segmented"])]
@@ -10889,7 +11333,13 @@ async def _ask_control_light(light: str, on: Optional[bool] = None, red: Optiona
         publish_event("kasa")
         extra = " (it's a switch, so on/off only)" if (rgb or kelvin or brightness is not None) else ""
         return f"{l['name']} {'on' if turn_on else 'off'}{extra}"
-    if l["kind"] == "hue":
+    if l["kind"] == "aidot":
+        if not await _aidot_send(l["slug"], on=turn_on,
+                                 brightness=None if brightness is None else max(1, min(100, int(brightness))),
+                                 color=rgb, kelvin=None if kelvin is None else int(kelvin), why="Ask"):
+            raise ask.AskError(f"{l['name']} didn't answer on the network.")
+        publish_event("aidot")
+    elif l["kind"] == "hue":
         await control_hue_light(HueLightStateRequest(
             light_id=l["light_id"], on=turn_on,
             brightness=None if brightness is None else max(1, min(254, round(int(brightness) * 254 / 100))),
@@ -10939,6 +11389,8 @@ def _ask_light_names() -> list:
             out.append((f"govee:{slug}", _device_label(f"govee:{slug}", (info or {}).get("name") or slug)))
         for slug in room.get("kasa_devices") or []:
             out.append((f"kasa:{slug}", _kasa_name(slug)))
+        for slug in room.get("aidot_devices") or []:
+            out.append((f"aidot:{slug}", _aidot_name(slug)))
     return out
 
 
@@ -11292,6 +11744,18 @@ async def _ask_context() -> dict:
         if l["kind"] == "kasa":
             st = _kasa_state.get(l["slug"])
             return f"{l['name']}: switch (on/off only), {'unknown' if st is None else 'on' if st else 'off'}"
+        if l["kind"] == "aidot":
+            # The light's own report (status check) or what was last sent to it.
+            s = _aidot_state.get(l["slug"]) or {}
+            if s.get("on") is None:
+                return f"{l['name']}: not known (no room palettes or light shows; control it by name)"
+            if not s["on"]:
+                return f"{l['name']}: off"
+            c = s.get("color")
+            look = (rgb_to_hex_str((c["r"], c["g"], c["b"])) if c
+                    else f"white {s['color_temp']}K" if s.get("color_temp") else "on")
+            lvl = f" at {s['brightness']}%" if s.get("brightness") is not None else ""
+            return f"{l['name']}: {look}{lvl} (no room palettes or light shows; control it by name)"
         if l["kind"] == "hue":
             s = hue_states.get(l["light_id"]) or {}
             if not s:

@@ -239,6 +239,118 @@ function GoveeStatusCheck({ isMobile }) {
   );
 }
 
+// ─── Settings → AiDot Lights (v3.76.0) ───────────────────────────────────────
+// An AiDot light's local key comes from the AiDot account, so the card starts with
+// a one-time sign-in. The password goes to the Pi, which passes it to AiDot once
+// and keeps only the lights' keys. Then each light gets a Room select (like Kasa:
+// in no room, nothing but its own controls ever touch it), On/Off and Rename.
+function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, staleDevices, isMobile,
+                             onRescan, onSignIn, onSignOut, onAssign, onCommand, onForget, onNicknameChange }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [showForm, setShowForm] = useState(false);
+  const formOpen = !signedIn || showForm;
+  const submit = async (e) => {
+    e?.preventDefault?.();
+    if (!email.trim() || !password) return;
+    setBusy(true); setError(null);
+    const err = await onSignIn(email.trim(), password);
+    setBusy(false);
+    if (err) { setError(err); return; }
+    setPassword(""); setShowForm(false);
+  };
+  const field = { padding: "8px 10px", borderRadius: 8, border: "1px solid #334155", background: "#0f172a",
+                  color: "#f1f5f9", fontSize: 16, flex: "1 1 180px", minWidth: 0 };
+  return (
+    <div id="settings-aidot" style={{ background: "#1e293b", borderRadius: 16, padding: isMobile ? 16 : 20, border: "1px solid #334155", marginBottom: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 8, flexWrap: "wrap" }}>
+        <h3 style={{ fontSize: 15, fontWeight: 600, color: "#e2e8f0", margin: 0 }}>AiDot Lights</h3>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {signedIn && !showForm && (
+            <button onClick={() => setShowForm(true)}
+              style={{ padding: "4px 12px", borderRadius: 6, border: "1px solid #334155", background: "transparent", color: "#a5b4fc", fontSize: 11, fontWeight: 600, cursor: "pointer" }}
+            >Sign in again</button>
+          )}
+          {devices.length > 0 && (
+            <button onClick={onRescan} disabled={scanning}
+              style={{ padding: "4px 12px", borderRadius: 6, border: "1px solid #334155", background: "transparent", color: scanning ? "#475569" : "#a5b4fc", fontSize: 11, fontWeight: 600, cursor: scanning ? "wait" : "pointer" }}
+            >{scanning ? "Scanning…" : "Re-scan"}</button>
+          )}
+        </div>
+      </div>
+      <div style={{ fontSize: 12, color: "#64748b", marginBottom: 10, lineHeight: 1.5 }}>
+        A light in a room follows the room's power, level, whites and single colors; a room scene or
+        palette only turns it on. Control is local. Signing in only fetches each light's key, once, and
+        the password isn't kept. Sign in again after adding a light in the AiDot app.
+      </div>
+      {formOpen && (
+        <form onSubmit={submit} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+          <input type="email" autoComplete="username" placeholder="AiDot email" value={email}
+            onChange={(e) => setEmail(e.target.value)} style={field} aria-label="AiDot email" />
+          <input type="password" autoComplete="current-password" placeholder="AiDot password" value={password}
+            onChange={(e) => setPassword(e.target.value)} style={field} aria-label="AiDot password" />
+          <button type="submit" disabled={busy || !email.trim() || !password}
+            style={{ padding: "8px 16px", borderRadius: 8, border: "none", fontSize: 13, fontWeight: 700,
+                     background: busy || !email.trim() || !password ? "#334155" : "#6366f1",
+                     color: busy || !email.trim() || !password ? "#94a3b8" : "#fff",
+                     cursor: busy ? "wait" : "pointer" }}>{busy ? "Signing in…" : "Sign in"}</button>
+          {signedIn && (
+            <button type="button" onClick={() => { setShowForm(false); setError(null); }}
+              style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid #334155", background: "transparent", color: "#94a3b8", fontSize: 12, cursor: "pointer" }}>Cancel</button>
+          )}
+          {error && <div style={{ flex: "1 1 100%", fontSize: 12, color: "#f87171" }}>{error}</div>}
+        </form>
+      )}
+      {devices.length === 0 ? (
+        <div style={{ fontSize: 12, color: "#64748b", fontStyle: "italic" }}>
+          {scanning ? "Looking for AiDot lights…" : signedIn ? "No AiDot lights on the account" : "Sign in to add your AiDot lights"}
+        </div>
+      ) : sortLightsByName(devices, nicknames).map(k => {
+        const dk = `aidot:${k.slug}`;
+        const roomOf = Object.keys(rooms).find(r => (rooms[r].aidot_devices || []).includes(k.slug)) || "";
+        const on = !!k.state?.on;
+        return (
+          <SettingsDeviceRow key={dk}
+            deviceKey={dk} nickname={nicknames?.[dk]} friendlyName={k.name}
+            meta={[k.model, k.ip].filter(Boolean).join(" · ")}
+            statusColor={!k.has_key ? "#fbbf24" : k.responding ? "#4ade80" : "#f87171"}
+            statusLabel={!k.has_key ? "no key: sign in" : k.responding ? null : (() => {
+              const st = (staleDevices?.devices || []).find(d => d.key === dk);
+              return st ? `gone ${st.days} days` : "not responding";
+            })()}
+            flashBody={null} onNicknameChange={onNicknameChange} isMobile={isMobile}
+            extra={<>
+              <select value={roomOf} onChange={(e) => onAssign(k.slug, e.target.value)}
+                aria-label={`Room for ${nicknames?.[dk] || k.name}`}
+                style={{ padding: "3px 6px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: roomOf ? "#e2e8f0" : "#94a3b8", fontSize: 11, maxWidth: 150 }}>
+                <option value="">No room</option>
+                {Object.keys(rooms).sort((a, b) => a.localeCompare(b)).map(r => <option key={r} value={r}>{r}</option>)}
+              </select>
+              <button onClick={() => onCommand(k, { on: !on })} aria-pressed={on} disabled={!k.has_key}
+                style={{ padding: "3px 10px", borderRadius: 6, border: "none", fontSize: 11, fontWeight: 700, minWidth: 42, cursor: k.has_key ? "pointer" : "not-allowed",
+                         background: on ? "#6366f1" : "#334155", color: on ? "#fff" : "#94a3b8" }}>{on ? "On" : "Off"}</button>
+              {!k.responding && (
+                <button onClick={() => { if (confirm(`Forget "${nicknames?.[dk] || k.name}"? It leaves its room and Favorites. Signing in again brings it back if it's still on the account.`)) onForget(k.slug); }}
+                  title="Forget this light"
+                  style={{ padding: "3px 8px", borderRadius: 6, border: "1px solid #7f1d1d", background: "transparent", color: "#f87171", fontSize: 12, fontWeight: 700, cursor: "pointer", lineHeight: 1 }}>×</button>
+              )}
+            </>}
+          />
+        );
+      })}
+      {signedIn && (
+        <div style={{ marginTop: 10, fontSize: 11, color: "#64748b" }}>
+          <button onClick={() => { if (confirm("Remove every AiDot key from the Pi? The lights stay listed but can't be controlled until you sign in again.")) onSignOut(); }}
+            style={{ background: "none", border: "none", padding: 0, color: "#94a3b8", textDecoration: "underline", fontSize: 11, cursor: "pointer" }}>
+            Remove the keys (sign out)</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Settings device row ─────────────────────────────────────────────────────
 // One device line in Settings → Hue Bridge / Govee Devices. Shows status,
 // display name, a Flash button to physically locate the device (POST
@@ -470,6 +582,58 @@ function App() {
       .then(r => { if (!r?.success) refreshKasa(); })
       .catch(e => { console.error("Kasa control error:", e); refreshKasa(); });
   }, [refreshKasa]);
+  // AiDot lights (v3.76.0): every one the Pi knows, each read live (a logged-in TCP
+  // round trip each, so loaded apart from the first paint like Kasa). In a room's
+  // aidot_devices they're lights; the rest are listed in Settings only.
+  const [aidotDevices, setAidotDevices] = useState([]);
+  const [aidotSignedIn, setAidotSignedIn] = useState(false);
+  const [aidotScanning, setAidotScanning] = useState(false);
+  const refreshAidot = useCallback((scan = false) => {
+    if (scan) setAidotScanning(true);
+    return api(`/aidot/devices${scan ? "?scan=true" : ""}`)
+      .then(d => { setAidotDevices(d.devices || []); setAidotSignedIn(!!d.signed_in); })
+      .catch(e => console.warn("AiDot refresh failed:", e))
+      .finally(() => { if (scan) setAidotScanning(false); });
+  }, []);
+  const forgetAidot = useCallback((slug) => {
+    trackUse("act", { s: "settings", a: "aidot-forget", key: `aidot:${slug}` });
+    setAidotDevices(prev => prev.filter(d => d.slug !== slug));
+    setRooms(prev => Object.fromEntries(Object.entries(prev).map(([n, r]) =>
+      [n, (r.aidot_devices || []).includes(slug)
+        ? { ...r, aidot_devices: r.aidot_devices.filter(s => s !== slug) } : r])));
+    setFavoriteLights(prev => prev.filter(k => k !== `aidot:${slug}`));
+    api(`/aidot/${slug}`, { method: "DELETE" })
+      .catch(e => console.error("AiDot forget error:", e));
+  }, []);
+  // cmd: {on} | {brightness} | {r,g,b} | {color_temp_kelvin} (+ on). Optimistic.
+  const controlAidot = useCallback((dev, cmd) => {
+    trackUse("act", { s: "light", a: usageCmdKind(cmd), key: `aidot:${dev.slug}` });
+    setAidotDevices(prev => prev.map(d => {
+      if (d.slug !== dev.slug) return d;
+      const s = { ...d.state };
+      if (cmd.on !== undefined) s.on = cmd.on;
+      if (cmd.brightness !== undefined) s.brightness = cmd.brightness;
+      if (cmd.r !== undefined) { s.color = { r: cmd.r, g: cmd.g, b: cmd.b }; s.color_temp = null; }
+      if (cmd.color_temp_kelvin !== undefined) { s.color_temp = cmd.color_temp_kelvin; s.color = null; }
+      return { ...d, state: s };
+    }));
+    api("/aidot/control", { method: "POST", body: JSON.stringify({ slug: dev.slug, ...cmd }) })
+      .then(r => { if (!r?.success) refreshAidot(); })
+      .catch(e => { console.error("AiDot control error:", e); refreshAidot(); });
+  }, [refreshAidot]);
+  // Sign in ONCE for the lights' keys. Resolves to null on success or the Pi's reason.
+  const aidotSignIn = useCallback((email, password) => {
+    trackUse("act", { s: "settings", a: "aidot-signin" });
+    return api("/aidot/signin", { method: "POST", body: JSON.stringify({ email, password }) })
+      .then(() => refreshAidot(true).then(() => null))
+      .catch(e => e?.message || "Sign-in failed");
+  }, [refreshAidot]);
+  const aidotSignOut = useCallback(() => {
+    trackUse("act", { s: "settings", a: "aidot-signout" });
+    api("/aidot/signout", { method: "POST" })
+      .then(() => refreshAidot())
+      .catch(e => console.error("AiDot sign-out error:", e));
+  }, [refreshAidot]);
   // missingGovee: devices we've seen before that are not in the latest scan.
   // Surfaced in Settings → Govee Devices as grayed-out rows with an X
   // (forget) button. Re-scan is the section's main Re-scan button.
@@ -707,6 +871,7 @@ function App() {
             hue_light_ids: room.hue_light_ids || [],
             govee_devices: room.govee_devices || [],
             kasa_devices: room.kasa_devices || [],
+            aidot_devices: room.aidot_devices || [],
           }),
         })
       ));
@@ -726,6 +891,19 @@ function App() {
     });
     if (roomName && updated[roomName]) {
       updated[roomName].kasa_devices = [...(updated[roomName].kasa_devices || []), slug];
+    }
+    handleRoomsChange(updated);
+  }, [rooms, handleRoomsChange]);
+
+  // The same for an AiDot light (v3.76.0).
+  const assignAidot = useCallback((slug, roomName) => {
+    trackUse("act", { s: "settings", a: "aidot-room", room: roomName || undefined, key: `aidot:${slug}` });
+    const updated = JSON.parse(JSON.stringify(rooms));
+    Object.values(updated).forEach(r => {
+      if ((r.aidot_devices || []).includes(slug)) r.aidot_devices = r.aidot_devices.filter(s => s !== slug);
+    });
+    if (roomName && updated[roomName]) {
+      updated[roomName].aidot_devices = [...(updated[roomName].aidot_devices || []), slug];
     }
     handleRoomsChange(updated);
   }, [rooms, handleRoomsChange]);
@@ -863,6 +1041,7 @@ function App() {
     // 2s timeout, which must never hold up the page. The first load also
     // broadcasts, to find a switch whose IP moved (v3.72.0).
     refreshKasa(isFirst);
+    refreshAidot(isFirst);    // AiDot the same way (v3.76.0)
 
     // The paint above used the CACHED Govee list (instant). On first load,
     // refresh reachability + live device state with the real LAN scan in the
@@ -1426,6 +1605,7 @@ function App() {
     // list updates when it lands; the spinner covers the quick part.
     rescanGovee();
     refreshKasa(true);      // broadcast too: a moved or new Kasa switch (v3.73.0)
+    refreshAidot(true);
     try {
       await loadAll();
     } finally {
@@ -1495,6 +1675,8 @@ function App() {
     // Only Kasa switches IN A ROOM are lights; the rest (a printer) are left alone.
     const inRoom = new Set(Object.values(rooms).flatMap(r => r.kasa_devices || []));
     setKasaDevices(prev => prev.map(d => inRoom.has(d.slug) ? { ...d, state: { ...d.state, on } } : d));
+    const aidotIn = new Set(Object.values(rooms).flatMap(r => r.aidot_devices || []));
+    setAidotDevices(prev => prev.map(d => aidotIn.has(d.slug) ? { ...d, state: { ...d.state, on } } : d));
   };
 
   // Soft White / Cool White for one room. Same reasoning: the room header used to
@@ -1530,6 +1712,11 @@ function App() {
     if (kasaSlugs.size > 0) {
       setKasaDevices(prev => prev.map(d => kasaSlugs.has(d.slug)
         ? { ...d, state: { ...d.state, on: true } } : d));
+    }
+    const aidotSlugs = new Set((room.aidot_devices || []).filter(s => !skip.has(`aidot:${s}`)));
+    if (aidotSlugs.size > 0) {
+      setAidotDevices(prev => prev.map(d => aidotSlugs.has(d.slug)
+        ? { ...d, state: { ...d.state, on: true, brightness, color_temp: kelvin, color: null } } : d));
     }
   };
 
@@ -1603,6 +1790,19 @@ function App() {
     if (kasaOn !== null && kasaSlugs.size > 0) {
       setKasaDevices(prev => prev.map(d => kasaSlugs.has(d.slug)
         ? { ...d, state: { ...d.state, on: kasaOn } } : d));
+    }
+    // AiDot lights take the whole command (v3.76.0); a color turns them on, and a
+    // level on one that's off is kept for its next power-on, as the Pi does.
+    const aidotSlugs = new Set(room.aidot_devices || []);
+    if (aidotSlugs.size > 0) {
+      setAidotDevices(prev => prev.map(d => {
+        if (!aidotSlugs.has(d.slug) || skipKeys.has(`aidot:${d.slug}`) || cmd.defer) return d;
+        const st = { ...d.state };
+        if (cmd.on !== undefined) st.on = cmd.on;
+        if (cmd.r !== undefined) { st.on = true; st.color = { r: cmd.r, g: cmd.g, b: cmd.b }; st.color_temp = null; }
+        if (cmd.brightness !== undefined && (st.on || cmd.on)) st.brightness = cmd.brightness;
+        return { ...d, state: st };
+      }));
     }
   };
 
@@ -1693,6 +1893,7 @@ function App() {
   const scheduleLights = sortLightsByName([
     ...hueLights, ...goveeDevices,
     ...kasaDevices.filter(k => Object.values(rooms).some(r => (r.kasa_devices || []).includes(k.slug))),
+    ...aidotDevices.filter(k => Object.values(rooms).some(r => (r.aidot_devices || []).includes(k.slug))),
   ], nicknames)
     .map(l => ({ key: deviceKey(l), name: getDeviceDisplayName(l, nicknames).nickname
                  || getDeviceDisplayName(l, nicknames).friendlyName }))
@@ -1700,11 +1901,13 @@ function App() {
       const rm = rooms[r], [kind, id] = [l.key.split(":")[0], l.key.slice(l.key.indexOf(":") + 1)];
       return kind === "hue" ? (rm.hue_light_ids || []).includes(id)
         : kind === "govee" ? (rm.govee_devices || []).includes(id)
+        : kind === "aidot" ? (rm.aidot_devices || []).includes(id)
         : (rm.kasa_devices || []).includes(id);
     }) }))
     .filter(l => l.room);
   // Kasa switches in some room: those are lights; the rest are Settings-only (v3.72.0).
   const kasaInRoom = new Set(Object.values(rooms).flatMap(r => r.kasa_devices || []));
+  const aidotInRoom = new Set(Object.values(rooms).flatMap(r => r.aidot_devices || []));   // v3.76.0
   const unassignedHue = hueLights.filter(l => !Object.values(rooms).some(r => (r.hue_light_ids || []).includes(l.id)));
   const unassignedGovee = goveeDevices.filter(d => !Object.values(rooms).some(r => (r.govee_devices || []).includes(goveeSlug(d))));
 
@@ -1714,6 +1917,7 @@ function App() {
     (room.hue_light_ids || []).forEach(id => { deviceRoomMap[`hue:${id}`] = rn; });
     (room.govee_devices || []).forEach(slug => { deviceRoomMap[`govee:${slug}`] = rn; });
     (room.kasa_devices || []).forEach(slug => { deviceRoomMap[`kasa:${slug}`] = rn; });
+    (room.aidot_devices || []).forEach(slug => { deviceRoomMap[`aidot:${slug}`] = rn; });
   });
 
   // ONE place that assembles a LightCard's props (v3.33.0). All Lights and the
@@ -1729,6 +1933,17 @@ function App() {
         <KasaLightCard key={key} device={light}
           nickname={nicknames?.[key]} onNicknameChange={updateNickname}
           onControl={controlKasa}
+          isFavorite={favoriteLights.includes(key)}
+          onToggleFavorite={() => toggleFavoriteLight(key)} />
+      );
+    }
+    if (light.type === "aidot") {        // v3.76.0
+      const key = `aidot:${light.slug}`;
+      return (
+        <AidotLightCard key={key} device={light}
+          nickname={nicknames?.[key]} onNicknameChange={updateNickname}
+          onCommand={controlAidot}
+          favorites={favoriteColors} onFavoritesChange={updateFavorites}
           isFavorite={favoriteLights.includes(key)}
           onToggleFavorite={() => toggleFavoriteLight(key)} />
       );
@@ -1914,6 +2129,35 @@ function App() {
               </button>
             );
           })()}
+          {(() => {
+            // AiDot (v3.76.0): the same three states, over every light the Pi knows.
+            const known = aidotDevices.length;
+            if (!known && !aidotScanning) return null;
+            const found = aidotDevices.filter(k => k.responding !== false).length;
+            const missing = known - found;
+            const state = missing > 0 ? (found > 0 ? "missing" : "none") : "ok";
+            const pal = {
+              ok:      { bg: "rgba(74,222,128,0.15)",  fg: "#4ade80", glow: "0 0 6px #4ade80" },
+              missing: { bg: "rgba(251,191,36,0.18)",  fg: "#fbbf24", glow: "0 0 6px #fbbf24" },
+              none:    { bg: "rgba(248,113,113,0.15)", fg: "#f87171", glow: "none" },
+            }[state];
+            const silent = aidotDevices.filter(k => k.responding === false)
+              .map(k => nicknames?.[`aidot:${k.slug}`] || k.name);
+            return (
+              <button onClick={() => setActiveTab("settings")}
+                title={missing ? `${found} of ${known} AiDot lights answering — not answering: ${silent.join(", ")}`
+                               : `${found} AiDot light${found === 1 ? "" : "s"} answering — open Settings`}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 6,
+                  padding: "4px 12px", borderRadius: 20, border: "none", cursor: "pointer",
+                  background: pal.bg, color: pal.fg, fontSize: 12, fontWeight: 600, letterSpacing: 0.5,
+                }}>
+                <span style={{ width: 7, height: 7, borderRadius: "50%", background: pal.fg, boxShadow: pal.glow,
+                               animation: state === "missing" ? "pulse 1.8s ease-in-out infinite" : "none" }} />
+                {missing ? `AiDot (${found}/${known})` : `AiDot (${found})`}
+              </button>
+            );
+          })()}
           {/* A THIRD state, distinct from "not responding" (v3.23.1). The Hue and
               Govee badges answer "is it online right now?", which flickers — a
               light on a flipped switch is missing every evening and back every
@@ -2031,9 +2275,10 @@ function App() {
       <FavoriteLightsBar
         favoriteKeys={favoriteLights}
         hueLights={hueLights} goveeDevices={goveeDevices} kasaDevices={kasaDevices}
+        aidotDevices={aidotDevices}
         nicknames={nicknames} deviceRoomMap={deviceRoomMap}
         onControlHue={controlHueLight} onControlGovee={controlGoveeDevice}
-        onControlKasa={controlKasa}
+        onControlKasa={controlKasa} onControlAidot={controlAidot}
         onToggleFavorite={toggleFavoriteLight}
         renderCard={renderLightCard}
         showEmptyHint={activeTab === "all lights"}
@@ -2145,7 +2390,8 @@ function App() {
                   lightshowPatterns={patternsWithPreviews}
                   onLightshowSave={saveLightshow}
                   onLightshowStep={stepLightshow}
-                  kasaLights={kasaDevices.filter(k => (rooms[roomName]?.kasa_devices || []).includes(k.slug))}
+                  kasaLights={[...kasaDevices.filter(k => (rooms[roomName]?.kasa_devices || []).includes(k.slug)),
+                               ...aidotDevices.filter(k => (rooms[roomName]?.aidot_devices || []).includes(k.slug))]}
                   onControlKasa={controlKasa}
                   renderKasaCard={renderLightCard}
                 />
@@ -2173,7 +2419,8 @@ function App() {
 
         {activeTab === "all lights" && (
           <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
-            {sortLightsByName([...hueLights, ...goveeDevices, ...kasaDevices.filter(k => kasaInRoom.has(k.slug))], nicknames)
+            {sortLightsByName([...hueLights, ...goveeDevices, ...kasaDevices.filter(k => kasaInRoom.has(k.slug)),
+                              ...aidotDevices.filter(k => aidotInRoom.has(k.slug))], nicknames)
               .map(l => renderLightCard(l))}
           </div>
         )}
@@ -2442,6 +2689,13 @@ function App() {
                 );
               })}
             </div>
+
+            <AidotSettingsCard
+              devices={aidotDevices} signedIn={aidotSignedIn} scanning={aidotScanning}
+              rooms={rooms} nicknames={nicknames} staleDevices={staleDevices} isMobile={isMobile}
+              onRescan={() => refreshAidot(true)} onSignIn={aidotSignIn} onSignOut={aidotSignOut}
+              onAssign={assignAidot} onCommand={controlAidot} onForget={forgetAidot}
+              onNicknameChange={updateNickname} />
 
             <CTCalibrationPanel
               hueLights={hueLights} goveeDevices={goveeDevices}

@@ -120,7 +120,7 @@ yourself hand-listing keys to export, that's the bug this checklist exists to pr
   so after a deploy — which restarts and bumps the hash — browsers auto-load fresh JS.
   No more manual hard-refresh. The one exception is the *first* load after upgrading
   from a pre-2.19.8 build, where the old cached shell must be hard-refreshed once.)
-- **Python packages never update themselves.** `backend/requirements.txt` pins the five
+- **Python packages never update themselves.** `backend/requirements.txt` pins the six
   direct packages exactly, and `update.sh`'s `pip install -r` only installs what those
   pins *force* — the packages underneath them (starlette, pydantic, anyio, certifi…)
   stay at whatever was resolved when they were first installed. That's how starlette sat
@@ -180,6 +180,9 @@ backend/
   kasa.py              # TP-Link Kasa switches (v3.72.0): the local protocol (TCP/UDP
                        # 9999, XOR "encryption", no login). get_state / set_power /
                        # discover; knows nothing about rooms. main.py owns the rest
+  aidot.py             # AiDot lights (v3.76.0): their local protocol (TCP 10000,
+                       # AES per light, UDP 6666 discovery) + the ONE cloud sign-in
+                       # that fetches each light's key. Knows nothing about rooms
   usage_log.py         # Usage log (v3.49.0): which screens and actions each device
                        # uses. Writes usage_log.jsonl + usage_devices.json beside it
                        # (gitignored runtime data, NOT config.json, NOT in backups)
@@ -518,6 +521,15 @@ All endpoints are under `/api/`. Key groups:
   `?scan=true` broadcasts. Settings → Kasa Switches picks the room. `DELETE /api/kasa/{slug}`
   forgets one. v3.73.0 made them first-class: header badge, the background status check,
   Delivery health, "gone N days", Favorites and Ask. See `backend/CLAUDE.md` "Kasa switches"
+- `/api/aidot/devices`, `/api/aidot/control`, `/api/aidot/signin`, `/api/aidot/signout`,
+  `DELETE /api/aidot/{slug}` — AiDot lights (v3.76.0), the Living Room's Smart Light
+  Stick Pro. Settings → AiDot Lights signs in ONCE (the Pi passes the password to AiDot
+  and keeps only each light's key, config `aidot_account`, a credential); control is
+  then local. In a room (`rooms[*].aidot_devices`, mac slugs) it follows the room's
+  power, level, whites and single colors; a scene or palette only turns it on; no
+  segments, light shows, storms, maps or "Now showing" yet. Same first-class treatment
+  as Kasa (badge, status check, Delivery health, stale, Favorites, Ask, one-light
+  schedules). See `backend/CLAUDE.md` "AiDot lights"
 - Schedules can target ONE light (v3.73.0): `action.light` = a device key, power only
   (`{type:"power", on, light}` + the usual optional `end`), for any Hue, Govee or Kasa
   light in a room — the Christmas Tree on a timer without the rest of Living Room. See

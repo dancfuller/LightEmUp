@@ -1634,6 +1634,29 @@ NOT in `hueLights` / `goveeDevices`: half the frontend assumes "not Hue means Go
   and 1440px: the card in Living Room's grid in name order, the Settings card, and the
   room select posting the move.
 
+## AiDot lights (v3.76.0)
+`aidotDevices` in app.js (from `GET /api/aidot/devices`, loaded beside Kasa after the
+first paint) plus `aidotSignedIn`. Like Kasa, they are never in `hueLights` /
+`goveeDevices`. See `backend/CLAUDE.md` "AiDot lights".
+- **`HeaderLightCard`** (light-card.js) is the Kasa card's header made shared: name
+  (click to rename), star, power, a `subtitle`, and optional `children`. `KasaLightCard`
+  renders it bare; **`AidotLightCard`** adds Brightness, a Color | White choice
+  (`ColorPicker` / `ColorTempSlider` clamped to the light's `cct_min`–`cct_max` and the
+  app's 2000–6500K) and, without a key, a "sign in" note instead. Its `onCommand(dev,
+  cmd)` is app.js `controlAidot`, optimistic, `POST /api/aidot/control`.
+- `renderLightCard` returns it, so the room grid (RoomSection's `kasaLights` carries the
+  room's AiDot lights too, rendered through `renderKasaCard`), All Lights and Favorites
+  (`onControlAidot`) share it. `controlRoom`, `roomWhite` and `controlAll` update it
+  optimistically by the Pi's rule (a level on an off light is not shown as sent).
+- **Settings → AiDot Lights** (`AidotSettingsCard`, `#settings-aidot`, under Kasa): the
+  one-time sign-in form (email + password; the password field is cleared on success
+  and the Pi keeps no password), then each light with Room select, On/Off, Rename,
+  Forget when silent, Re-scan, "Sign in again" and "Remove the keys". An **AiDot (N)**
+  header badge mirrors Kasa's. `deviceKey` → `aidot:<slug>`.
+- Verified with the routes faked (`tools/preview/_shoot_aidot.mjs`, scratch) at 390
+  and 1440px: badge, the expanded card in Favorites, the Settings card and the sign-in
+  form; opening the page sent nothing.
+
 ## Settings → Leave It When Someone Else Changes It (app.js `LeaveChangesCard`, v3.71.0)
 Under Power Recovery. One On/Off per room that has Hue lights (Govee is never checked
 late enough to meet a person, so a Govee-only room has nothing to set). `roomLeaveChanges`

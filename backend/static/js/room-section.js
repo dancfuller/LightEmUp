@@ -343,6 +343,8 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
     ...goveeDevices.map(d => ({ ...d, _controlFn: onControlGovee })),
   ], nicknames);
   // Kasa switches (v3.72.0) count toward "is the room on": they follow its power.
+  // kasaLights also carries the room's AiDot lights (v3.76.0): both are lights
+  // outside the Hue/Govee code paths, rendered through renderKasaCard.
   const anyOn = allLights.some(l => l.state?.on) || kasaLights.some(k => k.state?.on);
   const anyColor = allLights.some(l => l.capabilities?.has_color);
   // A white needs a light that can show one: any color light (by RGB if not
@@ -962,6 +964,7 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
       {!collapsed && (
         <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(auto-fill, minmax(260px, 1fr))", gap: 12, marginTop: 18 }}>
           {sortLightsByName([...allLights, ...kasaLights], nicknames).map((light, i) => {
+            if (light.type === "aidot") return renderKasaCard ? renderKasaCard(light) : null;
             if (light.type === "kasa") return renderKasaCard ? renderKasaCard(light) : (
               <KasaLightCard key={`kasa-${light.slug}`} device={light}
                 nickname={nicknames?.[`kasa:${light.slug}`]} onNicknameChange={onNicknameChange}

@@ -637,7 +637,21 @@ function LightCard({ light, onControl, favorites, onFavoritesChange, nicknames, 
 // the LightCard's header and nothing more — name (click to rename), power, and
 // a line saying what it is. No level, no color: a switch can't do either, and a
 // disabled slider would only promise something it can't keep.
-function KasaLightCard({ device, nickname, onNicknameChange, onControl, isFavorite, onToggleFavorite }) {
+function KasaLightCard(props) {
+  const { device } = props;
+  return (
+    <HeaderLightCard {...props} deviceKey={`kasa:${device.slug}`}
+      offlineTitle="The switch didn't answer on the network"
+      subtitle={<>On/Off only · Kasa {device.model ? device.model.replace(/\(.*\)$/, "") : "switch"}
+        {" · "}follows the room's power</>} />
+  );
+}
+
+// The LightCard's header as a card of its own: name (click to rename), star,
+// power, a line saying what it is, and an optional body. Kasa switches render it
+// bare; AiDot lights add their level and color controls as `children` (v3.76.0).
+function HeaderLightCard({ device, deviceKey, nickname, onNicknameChange, onControl, isFavorite,
+                           onToggleFavorite, subtitle, offlineTitle, children }) {
   const isMobile = useIsMobile();
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState("");
@@ -700,7 +714,7 @@ function KasaLightCard({ device, nickname, onNicknameChange, onControl, isFavori
           >{isFavorite ? "★" : "☆"}</button>
         )}
         {!reachable && (
-          <span title="The switch didn't answer on the network"
+          <span title={offlineTitle}
             style={{ fontSize: 9, color: "#f87171", fontWeight: 700, textTransform: "uppercase", flexShrink: 0 }}>offline</span>
         )}
         <button onClick={() => onControl(device, !isOn)}
@@ -717,9 +731,72 @@ function KasaLightCard({ device, nickname, onNicknameChange, onControl, isFavori
         </button>
       </div>
       <div style={{ fontSize: 11, color: "#64748b", marginTop: 8, marginLeft: 22, lineHeight: 1.4 }}>
-        On/Off only · Kasa {device.model ? device.model.replace(/\(.*\)$/, "") : "switch"}
-        {" · "}follows the room's power
+        {subtitle}
       </div>
+      {children}
     </div>
+  );
+}
+
+// An AiDot light (v3.76.0): power, level, a color and a white, over the light's own
+// local protocol. `onCommand(device, cmd)` takes {on} | {brightness} | {r,g,b} |
+// {color_temp_kelvin}. No segments, scenes or light shows yet: in a room it follows
+// the room's power, level, whites and single colors, and a scene only turns it on.
+function AidotLightCard({ device, nickname, onNicknameChange, onCommand, isFavorite, onToggleFavorite,
+                          favorites, onFavoritesChange }) {
+  const st = device.state || {};
+  const [colorMode, setColorMode] = useState(st.color_temp && !st.color ? "white" : "color");
+  const [color, setColor] = useState(st.color || { r: 255, g: 180, b: 100 });
+  const [kelvin, setKelvin] = useState(st.color_temp || 2700);
+  useEffect(() => { if (st.color) setColor(st.color); }, [st.color?.r, st.color?.g, st.color?.b]);
+  useEffect(() => { if (st.color_temp) setKelvin(st.color_temp); }, [st.color_temp]);
+  const displayName = nickname || device.name;
+  const kmin = Math.max(CT_MIN_K, device.cct_min || 2700);
+  const kmax = Math.min(CT_MAX_K, device.cct_max || 6500);
+  const noKey = device.has_key === false;
+  return (
+    <HeaderLightCard device={device} deviceKey={`aidot:${device.slug}`} nickname={nickname}
+      onNicknameChange={onNicknameChange} isFavorite={isFavorite} onToggleFavorite={onToggleFavorite}
+      onControl={(d, on) => onCommand(d, { on })}
+      offlineTitle="The light didn't answer on the network"
+      subtitle={<>AiDot {device.name && device.name !== displayName ? device.name : "light"}
+        {" · "}follows its room's power, level, whites and colors; room scenes only turn it on</>}>
+      {noKey ? (
+        <div style={{ marginTop: 10, fontSize: 11, color: "#fcd34d", background: "rgba(251,191,36,0.10)",
+                      borderRadius: 8, padding: "6px 10px", lineHeight: 1.4 }}>
+          No key for this light: sign in to AiDot in Settings → AiDot Lights.
+        </div>
+      ) : (
+        <div style={{ marginTop: 12 }}>
+          <Slider label="Brightness" value={st.brightness ?? 100} min={1} max={100}
+            valueLabel={st.brightness == null ? "—" : undefined}
+            onChange={(v) => onCommand(device, { brightness: v })} color="#fbbf24" unit="%" />
+          {(device.rgbw || device.cct) && (
+            <div>
+              {device.rgbw && device.cct && (
+                <div style={{ display: "flex", gap: 4, marginBottom: 10, background: "#0f172a",
+                              borderRadius: 6, padding: 3 }}>
+                  {[{ key: "color", label: "Color" }, { key: "white", label: "White" }].map(opt => (
+                    <button key={opt.key} onClick={() => setColorMode(opt.key)}
+                      style={{ flex: 1, padding: "5px 8px", borderRadius: 5, border: "none",
+                               background: colorMode === opt.key ? "#6366f1" : "transparent",
+                               color: colorMode === opt.key ? "#fff" : "#94a3b8",
+                               fontSize: 11, fontWeight: 600, cursor: "pointer" }}>{opt.label}</button>
+                  ))}
+                </div>
+              )}
+              {(colorMode === "white" || !device.rgbw) ? (
+                <ColorTempSlider kelvin={Math.max(kmin, Math.min(kmax, kelvin))} min={kmin} max={kmax}
+                  onChange={(k) => { setKelvin(k); onCommand(device, { on: true, color_temp_kelvin: k }); }} />
+              ) : (
+                <ColorPicker size={130} compact={true} sourceLabel={displayName} currentColor={color}
+                  onColorSelect={(r, g, b) => { setColor({ r, g, b }); onCommand(device, { on: true, r, g, b }); }}
+                  favorites={favorites} onFavoritesChange={onFavoritesChange} />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </HeaderLightCard>
   );
 }
