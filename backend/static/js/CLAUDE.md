@@ -1661,6 +1661,10 @@ first paint) plus `aidotSignedIn`. Like Kasa, they are never in `hueLights` /
   /api/aidot/max-level`, optimistic on `max_level`. Every level the page shows or sends
   stays in the app's 1–100; the Pi scales it on the wire. Verified at 390/1440
   (`_shoot_aidotcal.mjs`, scratch).
+  **The caption states the light's resulting level (v3.76.2):** "Stick Light is at 13%
+  here, so it's at 5% of its own range". The setting rescales 100%, so on a dim light
+  every choice moves it only a few percent. Reported as "the setting does nothing"
+  while the light had taken each level. Uncalibrated, it shows the 35% example.
 
 ## Settings → Leave It When Someone Else Changes It (app.js `LeaveChangesCard`, v3.71.0)
 Under Power Recovery. One On/Off per room that has Hue lights (Govee is never checked

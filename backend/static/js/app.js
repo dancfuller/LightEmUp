@@ -354,9 +354,21 @@ function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, stal
                 {caps.map(c => <option key={c} value={c}>{c === 100 ? "Off" : `${c}%`}</option>)}
               </select>
               <span style={{ flex: "1 1 200px", color: "#64748b", lineHeight: 1.4 }}>
-                {cap < 100
-                  ? `100% here is ${cap}% of this light's own maximum, so it matches the lights around it. ${on ? "Changing it updates the light now." : ""}`
-                  : "Too bright next to the other lights? Choose how far up the light goes at 100% here."}
+                {(() => {
+                  // Say what the light does at its CURRENT level: the setting rescales
+                  // 100%, so a dim light moves only a little (reported: "nothing changes").
+                  const name = nicknames?.[dk] || k.name;
+                  const lvl = k.state?.brightness;
+                  const own = (c) => Math.max(1, Math.round(lvl * c / 100));
+                  const now = on && lvl
+                    ? (cap < 100
+                        ? ` ${name} is at ${lvl}% here, so it's at ${own(cap)}% of its own range.`
+                        : ` ${name} is at ${lvl}% here; at 35%, for example, that becomes ${own(35)}% of its own range.`)
+                    : " The light is off, so it applies to the next level it's given.";
+                  return cap < 100
+                    ? `100% here is ${cap}% of this light's own maximum.${now}`
+                    : `Too bright next to the other lights? Choose how bright 100% here is.${now}`;
+                })()}
               </span>
             </div>
           )}
