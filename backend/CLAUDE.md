@@ -1586,10 +1586,22 @@ dependency; the new dependency is `cryptography`.
   `POST /api/aidot/control {slug, on?, brightness?, r,g,b?, color_temp_kelvin?}`,
   `POST /api/aidot/signin`, `POST /api/aidot/signout` (drops the keys), `DELETE
   /api/aidot/{slug}` (known devices, keys, rooms, nickname, Favorites).
-- **Not yet proven on the real light:** that it accepts `setDevAttrReq` from this code,
-  and whether a `Dimming` alone switches it on. A read-only trial (sign-in, discovery,
-  login, a state read) worked. Scratch test (37 checks): the protocol against a fake
-  light on 127.0.0.1, and the room paths with the protocol faked.
+- **Proven on the real light (2026-12-14):** colors, whites and levels all land.
+- **Calibrated brightness (v3.76.1).** The Stick Light is far brighter than the Hue
+  lights beside it: anything over ~35% of its own range outshone the room. Config
+  `aidot_max_level` (slug → 5–100, absent = 100) is the light's OWN level at 100% here.
+  **Only the wire is scaled**: `_aidot_level_out` in `_aidot_send` (linear,
+  floor Dimming 1) and `_aidot_level_in` in `_aidot_read` (a level above the cap,
+  set from the AiDot app, reads 100). Everything else (sliders, room levels,
+  schedules, Ask, pending levels, `_aidot_state`) stays in the app's 1–100, so no
+  caller knows about it. The status check's "changed outside" tolerance widens to
+  `100 / cap` because the read-back is that coarse. `POST /api/aidot/max-level
+  {slug, max_level}` stores it and, if the light is on, re-sends its current level
+  under the new cap so the change is seen while choosing. Settings → AiDot Lights,
+  "◐ Calibrated brightness" under each light; the card's subtitle says "◐ Calibrated".
+  Forget drops it. The log line shows both: `AiDot: Stick Light set 18% (= 50% here, calibrated to 35%)`.
+- Scratch test (50 checks): the protocol against a fake light on 127.0.0.1, and the
+  room paths and calibration with the protocol faked.
 - **Later:** the light reports `stripAdjustCount` and `colorSync`, which may mean
   segments. Segments, scenes and light shows would need it in the browser's scene plan.
 

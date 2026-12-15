@@ -527,7 +527,9 @@ All endpoints are under `/api/`. Key groups:
   and keeps only each light's key, config `aidot_account`, a credential); control is
   then local. In a room (`rooms[*].aidot_devices`, mac slugs) it follows the room's
   power, level, whites and single colors; a scene or palette only turns it on; no
-  segments, light shows, storms, maps or "Now showing" yet. Same first-class treatment
+  segments, light shows, storms, maps or "Now showing" yet. `POST /api/aidot/max-level`
+  is its "◐ Calibrated brightness" (v3.76.1, config `aidot_max_level`): the light's own
+  level at 100% here, for a light far brighter than the room. Same first-class treatment
   as Kasa (badge, status check, Delivery health, stale, Favorites, Ask, one-light
   schedules). See `backend/CLAUDE.md` "AiDot lights"
 - Schedules can target ONE light (v3.73.0): `action.light` = a device key, power only

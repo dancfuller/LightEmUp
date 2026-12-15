@@ -1656,6 +1656,11 @@ first paint) plus `aidotSignedIn`. Like Kasa, they are never in `hueLights` /
 - Verified with the routes faked (`tools/preview/_shoot_aidot.mjs`, scratch) at 390
   and 1440px: badge, the expanded card in Favorites, the Settings card and the sign-in
   form; opening the page sent nothing.
+- **◐ Calibrated brightness (v3.76.1)**: a line under each light in the Settings card
+  with a select (`AIDOT_CAP_CHOICES`, Off / 75…10%) → `setAidotMaxLevel` → `POST
+  /api/aidot/max-level`, optimistic on `max_level`. Every level the page shows or sends
+  stays in the app's 1–100; the Pi scales it on the wire. Verified at 390/1440
+  (`_shoot_aidotcal.mjs`, scratch).
 
 ## Settings → Leave It When Someone Else Changes It (app.js `LeaveChangesCard`, v3.71.0)
 Under Power Recovery. One On/Off per room that has Hue lights (Govee is never checked

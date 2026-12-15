@@ -113,6 +113,9 @@ DEFAULT_CONFIG = {
                                 # scheduler's palette action, so a scheduled look
                                 # matches a hand-applied one. Absent = "segments"
                                 # for any device with >1 segment (the old default).
+    "aidot_max_level": {},   # aidot slug → 5–100 (v3.76.1): "Calibrated brightness" —
+                             # the light's own level at 100% here, for a light far
+                             # brighter than the Hue lights beside it
     "govee_color_calibrated": {},  # govee slug → true (v3.69.0): "Calibrated" — some
                              # colors are brighter than others on this light, so
                              # green → violet are sent toned down where Hue is weak
@@ -6485,6 +6488,38 @@ def _aidot_light(slug: str) -> Optional[dict]:
     return {**keys, "id": keys.get("id") or info.get("id")}
 
 
+# ─── Calibrated brightness (v3.76.1) ─────────────────────────────────────────
+# The Smart Light Stick Pro is far brighter than the Living Room's Hue lights:
+# anything over about 35% of its own range outshone the room. So each AiDot light
+# may have a cap, `aidot_max_level[slug]`: the light's OWN level at 100% here.
+# Every level the app deals in (sliders, room levels, schedules, Ask, pending
+# levels, _aidot_state) stays in the app's 1–100; only the wire is scaled, in
+# _aidot_send going out and _aidot_read coming back. Linear: 50% here is half of
+# the cap. The light's floor is its Dimming 1, so the bottom few percent here can
+# land on the same level.
+AIDOT_CAP_MIN = 5
+
+
+def _aidot_cap(slug: str) -> int:
+    v = (config.get("aidot_max_level") or {}).get(slug)
+    try:
+        return max(AIDOT_CAP_MIN, min(100, int(v))) if v is not None else 100
+    except (TypeError, ValueError):
+        return 100
+
+
+def _aidot_level_out(slug: str, level: int) -> int:
+    """App level (1–100) → the light's Dimming."""
+    return max(1, min(100, round(int(level) * _aidot_cap(slug) / 100)))
+
+
+def _aidot_level_in(slug: str, dimming) -> Optional[int]:
+    """The light's Dimming → app level. Above the cap (the AiDot app set it) reads 100."""
+    if dimming is None:
+        return None
+    return max(0, min(100, round(int(dimming) * 100 / _aidot_cap(slug))))
+
+
 def _aidot_seen(slug: str, ip: Optional[str] = None) -> bool:
     """Note that a light answered (and where). True when config changed."""
     info = _aidot_known().get(slug)
@@ -6551,8 +6586,9 @@ async def _aidot_send(slug: str, *, on: Optional[bool] = None, brightness: Optio
     if kelvin is not None:
         kelvin = max(int(info.get("cct_min") or 2700), min(int(info.get("cct_max") or 6500), int(kelvin)))
     rgb = None if color is None else {"r": color[0], "g": color[1], "b": color[2]}
-    attr = aidot.attrs_for(on=on, brightness=brightness, color=rgb,
-                           color_temp=None if rgb else kelvin)
+    attr = aidot.attrs_for(on=on, color=rgb, color_temp=None if rgb else kelvin,
+                           brightness=None if brightness is None
+                           else _aidot_level_out(slug, brightness))
     if not attr:
         return True
     uid = str(_aidot_account().get("user_id") or "")
@@ -6570,9 +6606,13 @@ async def _aidot_send(slug: str, *, on: Optional[bool] = None, brightness: Optio
         log.warning("AiDot: %s failed: %s", name, e)
         ok = False
     text = _aidot_cmd_text(attr)
+    if brightness is not None and _aidot_cap(slug) < 100:
+        text += f" (= {int(brightness)}% here, calibrated to {_aidot_cap(slug)}%)"
     if ok:
         st = _aidot_state.setdefault(slug, {})
         st.update(aidot.state_from_attr(attr))
+        if brightness is not None:
+            st["brightness"] = max(1, min(100, int(brightness)))   # app units, not the wire's
         if "RGBW" in attr:
             st.pop("color_temp", None)
         elif "CCT" in attr:
@@ -6634,7 +6674,10 @@ async def _aidot_read(slug: str) -> Optional[dict]:
     ip = (_aidot_known().get(slug) or {}).get("ip")
     if not light or not ip:
         return None
-    return await aidot.get_state(light, str(_aidot_account().get("user_id") or ""), ip)
+    st = await aidot.get_state(light, str(_aidot_account().get("user_id") or ""), ip)
+    if st and st.get("brightness") is not None:
+        st["brightness"] = _aidot_level_in(slug, st["brightness"])
+    return st
 
 
 async def _aidot_status_check() -> dict:
@@ -6673,7 +6716,8 @@ async def _aidot_status_check() -> dict:
             notes.append(f"{name}: {'on' if before['on'] else 'off'} → {'on' if st.get('on') else 'off'}")
             changed.append(name)
         elif before.get("brightness") is not None and st.get("brightness") is not None \
-                and abs(before["brightness"] - st["brightness"]) > 2 and st.get("on"):
+                and abs(before["brightness"] - st["brightness"]) > max(2, 100 / _aidot_cap(s)) \
+                and st.get("on"):    # a cap makes the read-back coarser than 1%
             notes.append(f"{name}: {before['brightness']}% → {st['brightness']}%")
             changed.append(name)
     if notes:
@@ -6694,6 +6738,7 @@ def _aidot_device_row(slug: str, st: Optional[dict]) -> dict:
             "rgbw": bool(k.get("rgbw")), "cct": bool(k.get("cct")),
             "cct_min": k.get("cct_min") or 2700, "cct_max": k.get("cct_max") or 6500,
             "has_key": bool(_aidot_light(slug)),
+            "max_level": _aidot_cap(slug),
             "responding": bool(st),
             "state": {"on": bool(state.get("on")),
                       "brightness": state.get("brightness"),
@@ -6791,6 +6836,7 @@ async def aidot_forget(slug: str):
             if not room["aidot_devices"]:
                 room.pop("aidot_devices")
     (config.get("nicknames") or {}).pop(key, None)
+    (config.get("aidot_max_level") or {}).pop(slug, None)
     if key in (config.get("favorite_lights") or []):
         config["favorite_lights"] = [k for k in config["favorite_lights"] if k != key]
     _aidot_state.pop(slug, None)
@@ -6822,6 +6868,35 @@ async def aidot_control(req: AidotControlRequest):
         set_pending_brightness(f"aidot:{req.slug}", None)
     publish_event("aidot")
     return {"success": ok, "state": _aidot_device_row(req.slug, None)["state"]}
+
+
+class AidotMaxLevelRequest(BaseModel):
+    slug: str
+    max_level: int          # the light's own level at 100% here; 100 = uncalibrated
+
+
+@app.post("/api/aidot/max-level")
+async def aidot_max_level(req: AidotMaxLevelRequest):
+    """Set a light's calibrated brightness. If it's on, its current level goes out
+    again at once under the new cap, so the change is seen while choosing it."""
+    if req.slug not in _aidot_known():
+        raise HTTPException(404, "Unknown AiDot light")
+    cap = max(AIDOT_CAP_MIN, min(100, int(req.max_level)))
+    caps = config.setdefault("aidot_max_level", {})
+    if cap >= 100:
+        caps.pop(req.slug, None)
+    else:
+        caps[req.slug] = cap
+    save_config(config)
+    log.info("AiDot: %s calibrated brightness %s", _aidot_name(req.slug),
+             "off (100%)" if cap >= 100 else f"{cap}% at 100% here")
+    st = _aidot_state.get(req.slug) or {}
+    resent = False
+    if st.get("on") and st.get("brightness"):
+        resent = await _aidot_send(req.slug, brightness=int(st["brightness"]),
+                                   why="calibrated brightness changed")
+    publish_event("aidot")
+    return {"success": True, "max_level": _aidot_cap(req.slug), "resent": resent}
 
 
 @app.delete("/api/rooms/{room_name}")
@@ -9522,6 +9597,7 @@ _SETTING_LABELS = {
     "ui_prefs": "Interface preferences",
     "known_devices": "Known Govee, Kasa and AiDot devices",
     "aidot_account": "AiDot light keys",
+    "aidot_max_level": "AiDot calibrated brightness",
     "hue_bridge_ip": "Hue Bridge",
     "hue_username": "Hue Bridge pairing",
     "govee_api_key": "Govee API key",

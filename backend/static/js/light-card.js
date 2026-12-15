@@ -760,6 +760,9 @@ function AidotLightCard({ device, nickname, onNicknameChange, onCommand, isFavor
       onControl={(d, on) => onCommand(d, { on })}
       offlineTitle="The light didn't answer on the network"
       subtitle={<>AiDot {device.name && device.name !== displayName ? device.name : "light"}
+        {device.max_level && device.max_level < 100 && (
+          <span title={`Calibrated brightness: 100% here is ${device.max_level}% of the light's own maximum. Change it in Settings → AiDot Lights.`}
+            style={{ color: "#fbbf24" }}>{" · "}◐ Calibrated</span>)}
         {" · "}follows its room's power, level, whites and colors; room scenes only turn it on</>}>
       {noKey ? (
         <div style={{ marginTop: 10, fontSize: 11, color: "#fcd34d", background: "rgba(251,191,36,0.10)",

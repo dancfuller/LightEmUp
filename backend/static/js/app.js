@@ -244,8 +244,11 @@ function GoveeStatusCheck({ isMobile }) {
 // a one-time sign-in. The password goes to the Pi, which passes it to AiDot once
 // and keeps only the lights' keys. Then each light gets a Room select (like Kasa:
 // in no room, nothing but its own controls ever touch it), On/Off and Rename.
+// Calibrated brightness choices: the light's own level at 100% here (100 = off).
+const AIDOT_CAP_CHOICES = [100, 75, 60, 50, 40, 35, 30, 25, 20, 15, 10];
+
 function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, staleDevices, isMobile,
-                             onRescan, onSignIn, onSignOut, onAssign, onCommand, onForget, onNicknameChange }) {
+                             onRescan, onSignIn, onSignOut, onAssign, onCommand, onForget, onMaxLevel, onNicknameChange }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -311,8 +314,11 @@ function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, stal
         const dk = `aidot:${k.slug}`;
         const roomOf = Object.keys(rooms).find(r => (rooms[r].aidot_devices || []).includes(k.slug)) || "";
         const on = !!k.state?.on;
+        const cap = k.max_level || 100;
+        const caps = AIDOT_CAP_CHOICES.includes(cap) ? AIDOT_CAP_CHOICES : [...AIDOT_CAP_CHOICES, cap].sort((a, b) => b - a);
         return (
-          <SettingsDeviceRow key={dk}
+          <React.Fragment key={dk}>
+          <SettingsDeviceRow
             deviceKey={dk} nickname={nicknames?.[dk]} friendlyName={k.name}
             meta={[k.model, k.ip].filter(Boolean).join(" · ")}
             statusColor={!k.has_key ? "#fbbf24" : k.responding ? "#4ade80" : "#f87171"}
@@ -338,6 +344,23 @@ function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, stal
               )}
             </>}
           />
+          {k.has_key && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "4px 0 8px 16px",
+                          borderBottom: "1px solid rgba(51,65,85,0.4)", fontSize: 11, color: "#94a3b8" }}>
+              <span style={{ color: cap < 100 ? "#fbbf24" : "#94a3b8", fontWeight: 600 }}>◐ Calibrated brightness</span>
+              <select value={cap} onChange={(e) => onMaxLevel(k.slug, Number(e.target.value))}
+                aria-label={`Calibrated brightness for ${nicknames?.[dk] || k.name}`}
+                style={{ padding: "3px 6px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: "#e2e8f0", fontSize: 11 }}>
+                {caps.map(c => <option key={c} value={c}>{c === 100 ? "Off" : `${c}%`}</option>)}
+              </select>
+              <span style={{ flex: "1 1 200px", color: "#64748b", lineHeight: 1.4 }}>
+                {cap < 100
+                  ? `100% here is ${cap}% of this light's own maximum, so it matches the lights around it. ${on ? "Changing it updates the light now." : ""}`
+                  : "Too bright next to the other lights? Choose how far up the light goes at 100% here."}
+              </span>
+            </div>
+          )}
+          </React.Fragment>
         );
       })}
       {signedIn && (
@@ -627,6 +650,14 @@ function App() {
     return api("/aidot/signin", { method: "POST", body: JSON.stringify({ email, password }) })
       .then(() => refreshAidot(true).then(() => null))
       .catch(e => e?.message || "Sign-in failed");
+  }, [refreshAidot]);
+  // Calibrated brightness (v3.76.1): the light's own level at 100% here. The Pi
+  // re-sends the current level under the new cap when the light is on.
+  const setAidotMaxLevel = useCallback((slug, maxLevel) => {
+    trackUse("act", { s: "settings", a: "aidot-max-level", key: `aidot:${slug}`, detail: { max: maxLevel } });
+    setAidotDevices(prev => prev.map(d => d.slug === slug ? { ...d, max_level: maxLevel } : d));
+    api("/aidot/max-level", { method: "POST", body: JSON.stringify({ slug, max_level: maxLevel }) })
+      .catch(e => { console.error("AiDot calibration error:", e); refreshAidot(); });
   }, [refreshAidot]);
   const aidotSignOut = useCallback(() => {
     trackUse("act", { s: "settings", a: "aidot-signout" });
@@ -2695,7 +2726,7 @@ function App() {
               rooms={rooms} nicknames={nicknames} staleDevices={staleDevices} isMobile={isMobile}
               onRescan={() => refreshAidot(true)} onSignIn={aidotSignIn} onSignOut={aidotSignOut}
               onAssign={assignAidot} onCommand={controlAidot} onForget={forgetAidot}
-              onNicknameChange={updateNickname} />
+              onMaxLevel={setAidotMaxLevel} onNicknameChange={updateNickname} />
 
             <CTCalibrationPanel
               hueLights={hueLights} goveeDevices={goveeDevices}
