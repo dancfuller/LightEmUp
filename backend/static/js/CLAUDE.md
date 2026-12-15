@@ -813,6 +813,13 @@ add/edit form; `LocationCard` renders in Settings.
   `{type:"power", on, light}`; leaving it goes back to a White look. The list row
   names the light (`targetSummary(action, lightNames)`). Verified at 390/1440
   (`_shoot_lightsched.mjs`, scratch) with the save POST blocked.
+- **Editing a schedule opens the editor IN PLACE of its row (v3.76.3).** It used to
+  render at the top of the list, so tapping Edit on a row scrolled down the page drew
+  the editor off screen and nothing seemed to happen. Now the row is replaced by the
+  editor (`renderEditor()`), which grows downward from where the tap was; if that row
+  was partly above the screen it scrolls to the editor's top. A NEW schedule (and
+  "Schedule this look") still opens at the top, beside "+ New schedule". Verified at
+  390/1440 (`_shoot_schededit.mjs`, scratch) with writes blocked.
 - **Switching action type REBUILDS the action, it doesn't merge (v3.19.1).**
   `setActionType(type, override)` keeps the target and takes that type's own fields from
   `ACTION_DEFAULTS`, so a saved `power` action can't carry a stray `kelvin` (noise in

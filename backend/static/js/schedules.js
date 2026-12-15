@@ -1187,6 +1187,25 @@ function SchedulesTab({ schedules, rooms, zones, location, favorites, onFavorite
     setEditing(null);
   };
 
+  const renderEditor = () => (
+    <ScheduleEditor
+      initial={editing.id || editing.action ? editing : null}
+      rooms={rooms} zoneNames={zoneNames} lights={lights}
+      favorites={favorites} onFavoritesChange={onFavoritesChange}
+      onSave={save} onCancel={() => setEditing(null)} isMobile={isMobile}
+    />
+  );
+
+  // Opening an existing schedule: its editor takes the row's place, so its top is
+  // where the tap was. Only nudge if that row was partly above the screen.
+  const editorRef = useRef(null);
+  useEffect(() => {
+    if (editing?.id && editorRef.current) {
+      const top = editorRef.current.getBoundingClientRect().top;
+      if (top < 0) editorRef.current.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+  }, [editing?.id]);
+
   const card = {
     background: "#1e293b", borderRadius: 16, padding: isMobile ? 12 : 16,
     marginBottom: 10, border: "1px solid #334155",
@@ -1224,14 +1243,10 @@ function SchedulesTab({ schedules, rooms, zones, location, favorites, onFavorite
         </div>
       )}
 
-      {editing && (
-        <ScheduleEditor
-          initial={editing.id || editing.action ? editing : null}
-          rooms={rooms} zoneNames={zoneNames} lights={lights}
-          favorites={favorites} onFavoritesChange={onFavoritesChange}
-          onSave={save} onCancel={() => setEditing(null)} isMobile={isMobile}
-        />
-      )}
+      {/* A NEW schedule opens here, beside the button that opened it. An existing
+          one opens in place of its own row below (v3.76.3): opened up here, the
+          editor appeared off screen above a row scrolled down the list. */}
+      {editing && !editing.id && renderEditor()}
 
       {schedules.length === 0 && !editing && (
         <div style={{ ...card, textAlign: "center", padding: isMobile ? 24 : 36 }}>
@@ -1245,11 +1260,12 @@ function SchedulesTab({ schedules, rooms, zones, location, favorites, onFavorite
         </div>
       )}
 
-      {/* The row for the schedule being edited is hidden: the editor above IS
-          that schedule, so showing both means two representations of one thing
-          on screen, one of them stale the moment you type. Only for an EXISTING
-          schedule — a new one has no row yet. */}
-      {schedules.filter(s => !(editing && editing.id && s.id === editing.id)).map(s => (
+      {/* The schedule being edited shows the editor IN PLACE of its row: the
+          editor IS that schedule, so showing both means two representations of
+          one thing on screen, one of them stale the moment you type. */}
+      {schedules.map(s => (editing && editing.id && s.id === editing.id) ? (
+        <div key={s.id} ref={editorRef}>{renderEditor()}</div>
+      ) : (
         <div key={s.id} style={{ ...card, opacity: s.enabled ? 1 : 0.6 }}>
           <div style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
             <div style={{ flex: "1 1 200px", minWidth: 0 }}>
