@@ -531,7 +531,9 @@ All endpoints are under `/api/`. Key groups:
   (`room-apply`'s `aidot` list; palettes, schedules and Ask include it). No
   segments, light shows or storms. `POST /api/aidot/max-level`
   is its "◐ Calibrated brightness" (v3.76.1, config `aidot_max_level`): the light's own
-  level at 100% here, for a light far brighter than the room. Same first-class treatment
+  level at 100% here, for a light far brighter than the room; since v3.78.0 that's the
+  cap for whites, and `POST /api/aidot/color-calibration` (config `aidot_color_cal`) sets
+  a separate cap for colors plus how far green and blue are toned down. Same first-class treatment
   as Kasa (badge, status check, Delivery health, stale, Favorites, Ask, one-light
   schedules). See `backend/CLAUDE.md` "AiDot lights"
 - Schedules can target ONE light (v3.73.0): `action.light` = a device key, power only

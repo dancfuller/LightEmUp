@@ -115,7 +115,11 @@ DEFAULT_CONFIG = {
                                 # for any device with >1 segment (the old default).
     "aidot_max_level": {},   # aidot slug → 5–100 (v3.76.1): "Calibrated brightness" —
                              # the light's own level at 100% here, for a light far
-                             # brighter than the Hue lights beside it
+                             # brighter than the Hue lights beside it. Since v3.78.0
+                             # the cap for WHITES only
+    "aidot_color_cal": {},   # aidot slug → {max_level, green, blue} (v3.78.0):
+                             # "Calibrated colors" — the cap for colors (absent = the
+                             # whites cap) and how far green / blue are toned from it
     "govee_color_calibrated": {},  # govee slug → true (v3.69.0): "Calibrated" — some
                              # colors are brighter than others on this light, so
                              # green → violet are sent toned down where Hue is weak
@@ -6534,16 +6538,85 @@ def _aidot_cap(slug: str) -> int:
         return 100
 
 
-def _aidot_level_out(slug: str, level: int) -> int:
-    """App level (1–100) → the light's Dimming."""
-    return max(1, min(100, round(int(level) * _aidot_cap(slug) / 100)))
+# ─── Calibrated colors (v3.78.0) ─────────────────────────────────────────────
+# One cap wasn't enough: next to the Hue lights the Stick Light's greens and blues
+# were far brighter than its reds and whites at the same level (Hue color bulbs
+# are weak in green and blue; this light isn't). `aidot_max_level` is now the cap
+# for WHITES, and `aidot_color_cal[slug] = {max_level, green, blue}` adds a cap for
+# colors (absent = the whites cap) and how far green and blue are toned down from
+# it, in percent (absent = 100, not toned). The light shows one color at a time,
+# so this goes into its LEVEL (Dimming), unlike the Govee color calibration,
+# which tones each color because a Hex look mixes colors. Between the anchors the
+# share is interpolated by hue (cyan between green and blue, violet with blue,
+# magenta back to full), and weighted by saturation, so a pastel is only partly
+# toned. The light's floor is Dimming 1, so a dim green can't go lower than that.
+AIDOT_TONE_MIN = 10
+_AIDOT_TONE_HUES = (0, 60, 120, 240, 280, 360)    # red, yellow, green, blue, violet, red
 
 
-def _aidot_level_in(slug: str, dimming) -> Optional[int]:
+def _aidot_color_cfg(slug: str) -> tuple:
+    """(colors cap, green %, blue %) for a light."""
+    c = (config.get("aidot_color_cal") or {}).get(slug) or {}
+    def num(v, lo, default):
+        try:
+            return max(lo, min(100, int(v))) if v is not None else default
+        except (TypeError, ValueError):
+            return default
+    return (num(c.get("max_level"), AIDOT_CAP_MIN, _aidot_cap(slug)),
+            num(c.get("green"), AIDOT_TONE_MIN, 100), num(c.get("blue"), AIDOT_TONE_MIN, 100))
+
+
+def _aidot_hue_share(rgb, green: int, blue: int) -> float:
+    """How much of the colors cap this color gets (0–1]."""
+    r, g, b = (max(0, min(255, int(c))) for c in rgb)
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx == 0 or mx == mn:
+        return 1.0
+    d, sat = mx - mn, (mx - mn) / mx
+    if mx == r:
+        hue = (60 * (g - b) / d) % 360
+    elif mx == g:
+        hue = 60 * (b - r) / d + 120
+    else:
+        hue = 60 * (r - g) / d + 240
+    shares = (1.0, 1.0, green / 100, blue / 100, blue / 100, 1.0)
+    share = 1.0
+    for i in range(len(_AIDOT_TONE_HUES) - 1):
+        h0, h1 = _AIDOT_TONE_HUES[i], _AIDOT_TONE_HUES[i + 1]
+        if h0 <= hue <= h1:
+            share = shares[i] + (shares[i + 1] - shares[i]) * (hue - h0) / (h1 - h0)
+            break
+    return 1 - sat * (1 - share)
+
+
+def _aidot_factor(slug: str, color=None) -> float:
+    """The light's own level per app level (0–1]: the whites cap for a white (or
+    nothing known), the colors cap times the color's share for a color."""
+    if color is None:
+        return _aidot_cap(slug) / 100
+    cap, green, blue = _aidot_color_cfg(slug)
+    return cap / 100 * _aidot_hue_share(color, green, blue)
+
+
+def _aidot_rgb(color) -> Optional[tuple]:
+    """A color as an (r, g, b) tuple, from a tuple or the state's {r, g, b} dict."""
+    if color is None:
+        return None
+    if isinstance(color, dict):
+        return (color.get("r", 0), color.get("g", 0), color.get("b", 0))
+    return tuple(color[:3])
+
+
+def _aidot_level_out(slug: str, level: int, color=None) -> int:
+    """App level (1–100) → the light's Dimming, for a white (color None) or a color."""
+    return max(1, min(100, round(int(level) * 100 * _aidot_factor(slug, _aidot_rgb(color)) / 100)))
+
+
+def _aidot_level_in(slug: str, dimming, color=None) -> Optional[int]:
     """The light's Dimming → app level. Above the cap (the AiDot app set it) reads 100."""
     if dimming is None:
         return None
-    return max(0, min(100, round(int(dimming) * 100 / _aidot_cap(slug))))
+    return max(0, min(100, round(int(dimming) / _aidot_factor(slug, _aidot_rgb(color)))))
 
 
 def _aidot_seen(slug: str, ip: Optional[str] = None) -> bool:
@@ -6612,9 +6685,22 @@ async def _aidot_send(slug: str, *, on: Optional[bool] = None, brightness: Optio
     if kelvin is not None:
         kelvin = max(int(info.get("cct_min") or 2700), min(int(info.get("cct_max") or 6500), int(kelvin)))
     rgb = None if color is None else {"r": color[0], "g": color[1], "b": color[2]}
+    # The level on the wire depends on what the light will be showing (v3.78.0):
+    # the whites cap, or the colors cap toned by hue. So a new color or white
+    # carries the light's current level too, re-scaled for it: red → green at
+    # 50% here must come down, with no level in the command.
+    st0 = _aidot_state.get(slug) or {}
+    if color is not None:
+        showing = tuple(color)
+    elif kelvin is not None:
+        showing = None
+    else:
+        showing = _aidot_rgb(st0.get("color")) if st0.get("color") and not st0.get("color_temp") else None
+    if brightness is None and (color is not None or kelvin is not None) and st0.get("brightness"):
+        brightness = int(st0["brightness"])
     attr = aidot.attrs_for(on=on, color=rgb, color_temp=None if rgb else kelvin,
                            brightness=None if brightness is None
-                           else _aidot_level_out(slug, brightness))
+                           else _aidot_level_out(slug, brightness, showing))
     if not attr:
         return True
     uid = str(_aidot_account().get("user_id") or "")
@@ -6632,8 +6718,10 @@ async def _aidot_send(slug: str, *, on: Optional[bool] = None, brightness: Optio
         log.warning("AiDot: %s failed: %s", name, e)
         ok = False
     text = _aidot_cmd_text(attr)
-    if brightness is not None and _aidot_cap(slug) < 100:
-        text += f" (= {int(brightness)}% here, calibrated to {_aidot_cap(slug)}%)"
+    if brightness is not None and _aidot_factor(slug, showing) < 1:
+        text += (f" (= {int(brightness)}% here, calibrated to "
+                 f"{round(_aidot_factor(slug, showing) * 100)}% for this "
+                 f"{'color' if showing else 'white'})")
     if ok:
         st = _aidot_state.setdefault(slug, {})
         st.update(aidot.state_from_attr(attr))
@@ -6702,7 +6790,8 @@ async def _aidot_read(slug: str) -> Optional[dict]:
         return None
     st = await aidot.get_state(light, str(_aidot_account().get("user_id") or ""), ip)
     if st and st.get("brightness") is not None:
-        st["brightness"] = _aidot_level_in(slug, st["brightness"])
+        showing = st.get("color") if st.get("color") and not st.get("color_temp") else None
+        st["brightness"] = _aidot_level_in(slug, st["brightness"], showing)
     return st
 
 
@@ -6742,7 +6831,7 @@ async def _aidot_status_check() -> dict:
             notes.append(f"{name}: {'on' if before['on'] else 'off'} → {'on' if st.get('on') else 'off'}")
             changed.append(name)
         elif before.get("brightness") is not None and st.get("brightness") is not None \
-                and abs(before["brightness"] - st["brightness"]) > max(2, 100 / _aidot_cap(s)) \
+                and abs(before["brightness"] - st["brightness"]) > max(2, 1 / _aidot_factor(s, _aidot_rgb(st.get("color")) if st.get("color") and not st.get("color_temp") else None)) \
                 and st.get("on"):    # a cap makes the read-back coarser than 1%
             notes.append(f"{name}: {before['brightness']}% → {st['brightness']}%")
             changed.append(name)
@@ -6765,6 +6854,7 @@ def _aidot_device_row(slug: str, st: Optional[dict]) -> dict:
             "cct_min": k.get("cct_min") or 2700, "cct_max": k.get("cct_max") or 6500,
             "has_key": bool(_aidot_light(slug)),
             "max_level": _aidot_cap(slug),
+            "color_cal": dict(zip(("max_level", "green", "blue"), _aidot_color_cfg(slug))),
             "responding": bool(st),
             "state": {"on": bool(state.get("on")),
                       "brightness": state.get("brightness"),
@@ -6863,6 +6953,7 @@ async def aidot_forget(slug: str):
                 room.pop("aidot_devices")
     (config.get("nicknames") or {}).pop(key, None)
     (config.get("aidot_max_level") or {}).pop(slug, None)
+    (config.get("aidot_color_cal") or {}).pop(slug, None)
     if key in (config.get("favorite_lights") or []):
         config["favorite_lights"] = [k for k in config["favorite_lights"] if k != key]
     _aidot_state.pop(slug, None)
@@ -6923,6 +7014,46 @@ async def aidot_max_level(req: AidotMaxLevelRequest):
                                    why="calibrated brightness changed")
     publish_event("aidot")
     return {"success": True, "max_level": _aidot_cap(req.slug), "resent": resent}
+
+
+class AidotColorCalRequest(BaseModel):
+    slug: str
+    max_level: Optional[int] = None    # the light's own level at 100% here, for colors
+    green: Optional[int] = None        # percent of the colors cap a pure green gets
+    blue: Optional[int] = None         # the same for blue (and violet)
+
+
+@app.post("/api/aidot/color-calibration")
+async def aidot_color_calibration(req: AidotColorCalRequest):
+    """Set a light's calibrated colors (v3.78.0). Fields left out keep their value.
+    If the light is on, its current level goes out again under the new values, so
+    the change is seen while choosing them."""
+    if req.slug not in _aidot_known():
+        raise HTTPException(404, "Unknown AiDot light")
+    store = config.setdefault("aidot_color_cal", {})
+    cur = dict(store.get(req.slug) or {})
+    if req.max_level is not None:
+        cur["max_level"] = max(AIDOT_CAP_MIN, min(100, int(req.max_level)))
+    if req.green is not None:
+        cur["green"] = max(AIDOT_TONE_MIN, min(100, int(req.green)))
+    if req.blue is not None:
+        cur["blue"] = max(AIDOT_TONE_MIN, min(100, int(req.blue)))
+    if cur:
+        store[req.slug] = cur
+    else:
+        store.pop(req.slug, None)
+    save_config(config)
+    cap, green, blue = _aidot_color_cfg(req.slug)
+    log.info("AiDot: %s calibrated colors: %d%% at 100%% here, green %d%%, blue %d%%",
+             _aidot_name(req.slug), cap, green, blue)
+    st = _aidot_state.get(req.slug) or {}
+    resent = False
+    if st.get("on") and st.get("brightness"):
+        resent = await _aidot_send(req.slug, brightness=int(st["brightness"]),
+                                   why="calibrated colors changed")
+    publish_event("aidot")
+    return {"success": True, "color_cal": {"max_level": cap, "green": green, "blue": blue},
+            "resent": resent}
 
 
 @app.delete("/api/rooms/{room_name}")
@@ -9726,7 +9857,8 @@ _SETTING_LABELS = {
     "ui_prefs": "Interface preferences",
     "known_devices": "Known Govee, Kasa and AiDot devices",
     "aidot_account": "AiDot light keys",
-    "aidot_max_level": "AiDot calibrated brightness",
+    "aidot_max_level": "AiDot calibrated brightness (whites)",
+    "aidot_color_cal": "AiDot calibrated colors",
     "hue_bridge_ip": "Hue Bridge",
     "hue_username": "Hue Bridge pairing",
     "govee_api_key": "Govee API key",

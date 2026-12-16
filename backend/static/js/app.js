@@ -246,9 +246,77 @@ function GoveeStatusCheck({ isMobile }) {
 // in no room, nothing but its own controls ever touch it), On/Off and Rename.
 // Calibrated brightness choices: the light's own level at 100% here (100 = off).
 const AIDOT_CAP_CHOICES = [100, 75, 60, 50, 40, 35, 30, 25, 20, 15, 10];
+// Calibrated colors (v3.78.0): how much of the colors cap a pure green or blue gets.
+const AIDOT_TONE_CHOICES = [100, 85, 70, 60, 50, 40, 30, 25, 20, 15, 10];
+
+// The share of the colors cap a color gets: mirrors _aidot_hue_share on the Pi
+// (only to say in the caption what the light is at; the Pi does the scaling).
+function aidotHueShare(rgb, green, blue) {
+  const [r, g, b] = [rgb.r, rgb.g, rgb.b].map(c => Math.max(0, Math.min(255, c | 0)));
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  if (mx === 0 || mx === mn) return 1;
+  const d = mx - mn, sat = d / mx;
+  const hue = mx === r ? ((60 * (g - b) / d) % 360 + 360) % 360 : mx === g ? 60 * (b - r) / d + 120 : 60 * (r - g) / d + 240;
+  const hs = [0, 60, 120, 240, 280, 360], sh = [1, 1, green / 100, blue / 100, blue / 100, 1];
+  let share = 1;
+  for (let i = 0; i < hs.length - 1; i++) {
+    if (hue >= hs[i] && hue <= hs[i + 1]) { share = sh[i] + (sh[i + 1] - sh[i]) * (hue - hs[i]) / (hs[i + 1] - hs[i]); break; }
+  }
+  return 1 - sat * (1 - share);
+}
+
+// One light's ◐ calibration under its Settings row: a cap for whites (the v3.76.1
+// setting), a cap for colors, and how far green and blue are toned down from the
+// colors cap. All on the light's own level; every level shown or sent elsewhere
+// stays in the app's 1–100. Each change re-sends the light's level when it's on.
+function AidotCalibration({ k, name, on, onMaxLevel, onColorCal }) {
+  const cap = k.max_level || 100;
+  const cc = k.color_cal || { max_level: cap, green: 100, blue: 100 };
+  const withCur = (list, v) => list.includes(v) ? list : [...list, v].sort((a, b) => b - a);
+  const sel = { padding: "3px 6px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: "#e2e8f0", fontSize: 11 };
+  const pick = (label, value, list, fmt, onPick, aria) => (
+    <label style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
+      <span>{label}</span>
+      <select value={value} onChange={(e) => onPick(Number(e.target.value))} aria-label={`${aria} for ${name}`} style={sel}>
+        {withCur(list, value).map(c => <option key={c} value={c}>{fmt(c)}</option>)}
+      </select>
+    </label>
+  );
+  const calibrated = cap < 100 || cc.max_level < 100 || cc.green < 100 || cc.blue < 100;
+  const lvl = k.state?.brightness;
+  const st = k.state || {};
+  const showingColor = !!st.color && !st.color_temp;
+  const own = (c) => Math.max(1, Math.round(lvl * c / 100));
+  let now = " The light is off, so these apply to the next level it's given.";
+  if (on && lvl) {
+    now = showingColor
+      ? ` ${name} is showing a color at ${lvl}% here, so it's at ${own(cc.max_level * aidotHueShare(st.color, cc.green, cc.blue))}% of its own range.`
+      : ` ${name} is showing a white at ${lvl}% here, so it's at ${own(cap)}% of its own range.`;
+  }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "4px 0 8px 16px",
+                  borderBottom: "1px solid rgba(51,65,85,0.4)", fontSize: 11, color: "#94a3b8" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ color: calibrated ? "#fbbf24" : "#94a3b8", fontWeight: 600 }}>◐ Calibrated brightness</span>
+        {pick("Whites", cap, AIDOT_CAP_CHOICES, c => c === 100 ? "Off" : `${c}%`, v => onMaxLevel(k.slug, v), "Calibrated brightness for whites")}
+        {pick("Colors", cc.max_level, AIDOT_CAP_CHOICES, c => c === 100 ? "Off" : `${c}%`, v => onColorCal(k.slug, { max_level: v }), "Calibrated brightness for colors")}
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ color: cc.green < 100 || cc.blue < 100 ? "#fbbf24" : "#94a3b8", fontWeight: 600 }}>◐ Tone down</span>
+        {pick("Green", cc.green, AIDOT_TONE_CHOICES, c => c === 100 ? "Off" : `${c}%`, v => onColorCal(k.slug, { green: v }), "Green toned to")}
+        {pick("Blue", cc.blue, AIDOT_TONE_CHOICES, c => c === 100 ? "Off" : `${c}%`, v => onColorCal(k.slug, { blue: v }), "Blue toned to")}
+      </div>
+      <span style={{ color: "#64748b", lineHeight: 1.4 }}>
+        Whites and Colors choose how bright 100% here is, as a share of this light's own maximum.
+        Green and Blue are a share of the Colors level, for colors that look brighter than the rest
+        next to the Hue lights; cyan and violet fall in between, and pale colors are toned less.{now}
+      </span>
+    </div>
+  );
+}
 
 function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, staleDevices, isMobile,
-                             onRescan, onSignIn, onSignOut, onAssign, onCommand, onForget, onMaxLevel, onNicknameChange }) {
+                             onRescan, onSignIn, onSignOut, onAssign, onCommand, onForget, onMaxLevel, onColorCal, onNicknameChange }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -284,8 +352,8 @@ function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, stal
         </div>
       </div>
       <div style={{ fontSize: 12, color: "#64748b", marginBottom: 10, lineHeight: 1.5 }}>
-        A light in a room follows the room's power, level, whites and single colors; a room scene or
-        palette only turns it on. Control is local. Signing in only fetches each light's key, once, and
+        A light in a room follows the room's power, level, whites, colors, scenes and palettes.
+        Control is local. Signing in only fetches each light's key, once, and
         the password isn't kept. Sign in again after adding a light in the AiDot app.
       </div>
       {formOpen && (
@@ -345,32 +413,8 @@ function AidotSettingsCard({ devices, signedIn, scanning, rooms, nicknames, stal
             </>}
           />
           {k.has_key && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "4px 0 8px 16px",
-                          borderBottom: "1px solid rgba(51,65,85,0.4)", fontSize: 11, color: "#94a3b8" }}>
-              <span style={{ color: cap < 100 ? "#fbbf24" : "#94a3b8", fontWeight: 600 }}>◐ Calibrated brightness</span>
-              <select value={cap} onChange={(e) => onMaxLevel(k.slug, Number(e.target.value))}
-                aria-label={`Calibrated brightness for ${nicknames?.[dk] || k.name}`}
-                style={{ padding: "3px 6px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: "#e2e8f0", fontSize: 11 }}>
-                {caps.map(c => <option key={c} value={c}>{c === 100 ? "Off" : `${c}%`}</option>)}
-              </select>
-              <span style={{ flex: "1 1 200px", color: "#64748b", lineHeight: 1.4 }}>
-                {(() => {
-                  // Say what the light does at its CURRENT level: the setting rescales
-                  // 100%, so a dim light moves only a little (reported: "nothing changes").
-                  const name = nicknames?.[dk] || k.name;
-                  const lvl = k.state?.brightness;
-                  const own = (c) => Math.max(1, Math.round(lvl * c / 100));
-                  const now = on && lvl
-                    ? (cap < 100
-                        ? ` ${name} is at ${lvl}% here, so it's at ${own(cap)}% of its own range.`
-                        : ` ${name} is at ${lvl}% here; at 35%, for example, that becomes ${own(35)}% of its own range.`)
-                    : " The light is off, so it applies to the next level it's given.";
-                  return cap < 100
-                    ? `100% here is ${cap}% of this light's own maximum.${now}`
-                    : `Too bright next to the other lights? Choose how bright 100% here is.${now}`;
-                })()}
-              </span>
-            </div>
+            <AidotCalibration k={k} name={nicknames?.[dk] || k.name} on={on}
+              onMaxLevel={onMaxLevel} onColorCal={onColorCal} />
           )}
           </React.Fragment>
         );
@@ -670,6 +714,14 @@ function App() {
     setAidotDevices(prev => prev.map(d => d.slug === slug ? { ...d, max_level: maxLevel } : d));
     api("/aidot/max-level", { method: "POST", body: JSON.stringify({ slug, max_level: maxLevel }) })
       .catch(e => { console.error("AiDot calibration error:", e); refreshAidot(); });
+  }, [refreshAidot]);
+  // Calibrated colors (v3.78.0): the colors cap and the green / blue tone-down.
+  const setAidotColorCal = useCallback((slug, patch) => {
+    trackUse("act", { s: "settings", a: "aidot-color-cal", key: `aidot:${slug}`, detail: patch });
+    setAidotDevices(prev => prev.map(d => d.slug === slug
+      ? { ...d, color_cal: { ...(d.color_cal || { max_level: d.max_level || 100, green: 100, blue: 100 }), ...patch } } : d));
+    api("/aidot/color-calibration", { method: "POST", body: JSON.stringify({ slug, ...patch }) })
+      .catch(e => { console.error("AiDot color calibration error:", e); refreshAidot(); });
   }, [refreshAidot]);
   const aidotSignOut = useCallback(() => {
     trackUse("act", { s: "settings", a: "aidot-signout" });
@@ -2739,7 +2791,7 @@ function App() {
               rooms={rooms} nicknames={nicknames} staleDevices={staleDevices} isMobile={isMobile}
               onRescan={() => refreshAidot(true)} onSignIn={aidotSignIn} onSignOut={aidotSignOut}
               onAssign={assignAidot} onCommand={controlAidot} onForget={forgetAidot}
-              onMaxLevel={setAidotMaxLevel} onNicknameChange={updateNickname} />
+              onMaxLevel={setAidotMaxLevel} onColorCal={setAidotColorCal} onNicknameChange={updateNickname} />
 
             <CTCalibrationPanel
               hueLights={hueLights} goveeDevices={goveeDevices}

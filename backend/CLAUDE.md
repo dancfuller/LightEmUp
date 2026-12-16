@@ -1594,8 +1594,8 @@ dependency; the new dependency is `cryptography`.
 - **First-class like Kasa:** `_aidot_status_check` on the Govee status check's interval
   (outside on/off and level changes logged, "stopped answering" once, "answering again
   after N min"; publishes `aidot`); `/api/devices/stale`; Favorites; one-light power
-  schedules (`_apply_light_power`); Ask (`kind: "aidot"`, controllable by name, kept out
-  of palettes, exclusions and light shows via `_ASK_NO_PALETTE`).
+  schedules (`_apply_light_power`); Ask (`kind: "aidot"`, controllable by name; in palettes since v3.77.0, kept
+  out of light shows via `_ASK_NO_SHOW`).
 - **Endpoints:** `GET /api/aidot/devices?scan=` (`{signed_in, devices}`, each read live),
   `POST /api/aidot/control {slug, on?, brightness?, r,g,b?, color_temp_kelvin?}`,
   `POST /api/aidot/signin`, `POST /api/aidot/signout` (drops the keys), `DELETE
@@ -1613,7 +1613,26 @@ dependency; the new dependency is `cryptography`.
   {slug, max_level}` stores it and, if the light is on, re-sends its current level
   under the new cap so the change is seen while choosing. Settings → AiDot Lights,
   "◐ Calibrated brightness" under each light; the card's subtitle says "◐ Calibrated".
-  Forget drops it. The log line shows both: `AiDot: Stick Light set 18% (= 50% here, calibrated to 35%)`.
+  Forget drops it. The log line shows both: `AiDot: Stick Light set 18% (= 50% here, calibrated to 35% for this white)`.
+- **Calibrated colors (v3.78.0).** One cap wasn't enough: greens and blues on the
+  Stick Light were far brighter than its reds and whites next to the Hue lights (Hue
+  color bulbs are weak there; this light isn't), and the light was brighter than the
+  room overall. `aidot_max_level` is now the cap for **whites**; config
+  `aidot_color_cal[slug] = {max_level, green, blue}` adds a cap for **colors**
+  (absent = the whites cap) and how far a pure green / blue is toned from it, in
+  percent (absent = 100). `_aidot_factor(slug, color)` = whites cap, or colors cap ×
+  `_aidot_hue_share` (anchors red/yellow 1, green, blue, violet = blue, back to 1 at
+  magenta; interpolated by hue, weighted by saturation, white RGB never toned).
+  **It's in the LEVEL (Dimming), not the color** — the light shows one color, unlike
+  the Hex, whose looks mix colors. So the wire level depends on what the light will be
+  SHOWING: `_aidot_send` works that out (the command's color or white, else the
+  state's) and **a new color or white with no level carries the current level,
+  re-scaled** (red → green at 50% here must come down). `_aidot_read` inverts with the
+  color read back, and the status check's tolerance is `1 / factor`. The app's 1–100
+  is untouched everywhere else. `POST /api/aidot/color-calibration {slug, max_level?,
+  green?, blue?}` (fields left out are kept) re-sends the level when the light is on;
+  `_aidot_device_row` carries `color_cal`; Forget drops it. Floor: Dimming 1, so a dim
+  blue can't go lower. Scratch test (25 checks).
 - Scratch test (50 checks): the protocol against a fake light on 127.0.0.1, and the
   room paths and calibration with the protocol faked.
 - **Effects (flame etc.) are NOT controllable locally; decided 2026-12-14 to leave

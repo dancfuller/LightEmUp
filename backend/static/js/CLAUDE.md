@@ -1703,6 +1703,13 @@ first paint) plus `aidotSignedIn`. Like Kasa, they are never in `hueLights` /
   here, so it's at 5% of its own range". The setting rescales 100%, so on a dim light
   every choice moves it only a few percent. Reported as "the setting does nothing"
   while the light had taken each level. Uncalibrated, it shows the 35% example.
+  **v3.78.0: `AidotCalibration` (app.js)** replaced that line: "◐ Calibrated
+  brightness" Whites (the same `max_level`) and Colors, and "◐ Tone down" Green and
+  Blue (`AIDOT_TONE_CHOICES`), the last three → `setAidotColorCal` → `POST
+  /api/aidot/color-calibration`, optimistic on `color_cal`. The caption still states
+  the light's resulting level, for the white or color it's showing; `aidotHueShare`
+  mirrors the Pi's `_aidot_hue_share` for that number only. The card's ◐ badge
+  tooltip lists all four. Verified at 390/1440 (`_shoot_colorcal.mjs`, scratch).
 
 ## Settings → Leave It When Someone Else Changes It (app.js `LeaveChangesCard`, v3.71.0)
 Under Power Recovery. One On/Off per room that has Hue lights (Govee is never checked
