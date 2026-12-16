@@ -235,4 +235,4 @@ New-NetFirewallRule -DisplayName "Govee LAN Discovery" -Direction Inbound -Proto
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
