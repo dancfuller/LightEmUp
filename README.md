@@ -1,37 +1,59 @@
 # LightEmUp
 
-A local-network web app for controlling Philips Hue and Govee smart lights from a single interface. No cloud, no accounts — everything runs on your LAN.
+A self-hosted control hub for the smart lights in a house: **Philips Hue**, **Govee**, **TP-Link Kasa** switches and **AiDot** lights in one web app. It organizes them into rooms and zones, paints rooms with scenes and palettes, runs light shows and lightning storms, and follows schedules (including sunrise and sunset). You can also ask for a look in plain English. It runs on your own network, typically on a Raspberry Pi, and keeps working with the browser closed.
 
-![Python](https://img.shields.io/badge/Python-3.10+-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-latest-009688) ![License](https://img.shields.io/badge/License-MIT-green)
+![Python](https://img.shields.io/badge/Python-3.10+-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-0.162-009688) ![React](https://img.shields.io/badge/React-18-61dafb) ![License](https://img.shields.io/badge/License-MIT-green)
 
 ## What It Does
 
-LightEmUp discovers and controls Philips Hue (Zigbee via bridge) and Govee (LAN/UDP) smart lights through one unified web UI. Group lights into rooms, set colors and brightness, save favorites, and run scene effects — all without leaving your local network.
+### Lights from four makers, one app
+- **Philips Hue** through the Hue Bridge's local API (pair once with the bridge's button).
+- **Govee** over the LAN protocol (UDP), including segmented lights such as hexa panels, globe and rope lights, and outdoor spotlights. Devices are identified by their MAC address, so a DHCP address change orphans nothing.
+- **TP-Link Kasa** switches (the local protocol, no account). A switch placed in a room acts like a light that only turns on and off, so the room's on/off, zones and schedules reach it.
+- **AiDot** lights (e.g. the Smart Light Stick Pro). You sign in once to fetch each light's local key, and control is local after that. They take part in scenes like any other color light, with **calibrated brightness**: separate caps for whites and colors, plus how far greens and blues are toned down, so a very bright light matches the room.
 
-### Key Features
+### Rooms, zones and fixtures
+- **Rooms** group lights; each has on/off, a level, Soft White / Cool White, a color, and a **"Now showing"** line saying what it was last set to and by whom (a person, a schedule, Ask).
+- **Zones** group rooms ("Downstairs", "Outside") for one-tap on/off, whites and colors from a bar on every tab.
+- **Fixtures** mark lights that share a housing (a triple lamp, front-door lights and the lamp post beside them) so scenes give them different colors and storms flash them as one.
+- **Room maps**: a floor plan or a line, drag-and-drop, with numbered dots and a legend. Positions drive gradients, beacons, palette dealing and light shows. Lights can be stacked at one spot.
+- **Excluded lights**: leave chosen lights out of a room's looks while power and schedules still reach them.
+- **"Leave it when someone else changes it"**: per room, don't undo a change made from Alexa, Google Home or the Hue app.
 
-- **Unified control** — Hue and Govee devices in one UI with room grouping
-- **Per-light controls** — on/off, brightness, color picker (Hue Bar or Color Wheel — your pick in Settings), RGB sliders, favorite colors. Brightness slider can be adjusted while the light is off.
-- **Per-light Whole / Segments mode toggle** — for segment-capable Govee devices, choose between single-color control and per-panel control with one toggle (persisted per device). Segments mode shows tappable swatches with the picker bound to the selected segment.
-- **Room-level overrides** — on/off, brightness, and color for all lights in a room at once
-- **Interactive room maps** — 2D floor plan and linear layout modes, drag-and-drop placement, live device state, fixture outlines, reference furniture items, and auto-save. The map lives as a collapsible section inside Room Controls.
-- **Lightning storm scene** — realistic thunderstorm simulation with Hue flashes, configurable timing presets, configurable storm start delay (0–120s), optional thunder audio, and a "funny mode" that replaces thunder with 20 fart sound effects. Fixture members flash in unison as a single light source.
-- **Color Mode** — room-level color schemes with layout awareness: **Palette** (curated 8-color sets with adjacency repair), **Gradient** (shades of one color along a direction), **Tonal** (random shades of one color, no adjacent duplicates), **Custom** (1–4 user-chosen seed colors with a "Create shades" or "Use exact seed colors" toggle), and **Beacon** (one color radiating from a source with falloff). 16+ preset palettes.
-- **Address Segments toggle** — room scenes can address segmented devices either **individually** (default — each panel gets its own color) or **as a unit** (whole-device single color). Switching syncs every device's per-light mode automatically.
-- **Fixtures** — group multiple bulbs that share a physical housing (e.g. a triple-bulb sconce) so palette modes never repeat colors within the housing and lightning flashes all members in unison.
-- **Strict palette adjacency** — palette generation uses a multi-pass algorithm: forward greedy assignment, weighted local-search swap, and a final fixture/segment-sibling repair so fixture mates and hexa panels always end up with distinct colors.
-- **Per-segment color control** — independent color control of individual panels/spotlights. H6061 Hexa Panels use the Razer LAN protocol; H7065/H7066 Outdoor Spotlights use the Govee Platform API v2. State is tracked server-side and survives page reloads. The Razer keepalive auto-refreshes hexa colors every 45 s so static palettes don't revert.
-- **Segment-preserving brightness** — moving the brightness slider on a Govee device in Segments mode re-scales every segment's color rather than knocking the device out of segment mode.
-- **Minimum saturation floor** — toggle in Settings (default on, 35%) that boosts any color generated by a scene mode below the threshold up to the threshold, keeping washed-out near-white shades out of generated palettes/gradients/etc.
-- **Missing device tracking** — every Govee device the server has ever seen is remembered. If a device doesn't answer a re-scan it surfaces in Settings as grayed-out with a red dot, an inline re-scan button, and an × to forget it permanently.
-- **Layout Identify mode** — one-click button assigns each light/segment a unique color based on physical proximity, making it easy to match map nodes to real-world lights
-- **Server logs viewer** — Settings → Server → View Logs shows the last N lines of a 48-hour rotating log file with level filter, search, auto-refresh tail, and copy.
-- **Versioning** — semantic version + git hash + commit date shown in Settings → About so the deployed build is always identifiable.
-- **Device nicknames** — custom names persisted across sessions
-- **Server management** — restart or shut down from the Settings tab; supports both Windows (standalone) and Linux (systemd)
-- **280+ Govee SKU names** — automatic product name resolution
-- **Mobile-friendly** — responsive design throughout
-- **Mostly local** — Hue, Govee LAN control, and H6061 hexa segments are fully local. Per-segment control of H7065/H7066 Outdoor Spotlights uses the Govee Platform API v2 (cloud) — disable that path or skip those devices if you need true air-gapped operation. Frontend CDN scripts (React/Babel) are cached after the first load.
+### Scenes and colors
+- **Scenes panel** per room: **Palette** (146 curated palettes in 16 categories, holidays also listed in their season), **Gradient**, **Tonal**, **Beacon**, **My Colors**, **Teams**, **NCAA** and **Flags**, previewed on the map before applying.
+- Applying is done by the server in the background: lights fill in even if the browser is closed, with progress shown live.
+- Segmented Govee lights can be painted **per segment or as one color**, per light, with solid / shades fill per light.
+- Colors two bulbs would show alike are merged before dealing, neighbors never repeat a color, and fixtures never repeat within the housing.
+- **Favorite colors** and **favorite lights** (pinned rows at the top of every tab) sync across devices.
+- **Calibration**: Govee white balance (Govee whites run bluer than Hue), Govee color calibration (greens to violets toned down to match Hue bulbs), and AiDot calibrated brightness.
+
+### Light shows and storms
+- **Light shows**: a slow, ambient re-arrangement of a room's colors on a timer, in eight modes: Walk, Alternate, Shuffle, Swap, Palette hop, Accent, Wipe and Comet. A show runs on the server, survives a restart, and stops itself if someone changes the room from another app.
+- **Lightning storm**: randomized flash bursts with presets from a distant summer storm to strobe, optional thunder audio synced over Server-Sent Events (and a "funny mode"), and a start delay. Segmented Govee lights can flash per panel.
+
+### Schedules
+- Triggers: weekly at a time, once, or relative to **sunrise/sunset** (needs a location; city and ZIP lookup work offline).
+- Actions: a saved scene, **a random palette from a set you choose**, fixed colors, a white, a color, or on/off, for a room, a zone, or one light (power only).
+- An optional **end** ("sunset−10 until sunrise+10", "for 90 minutes") makes one schedule an on/off pair. A span that should be running is resumed after an outage.
+
+### Ask, Express and Paint
+- **Ask**: type or dictate "make the living room cozy" or "turn off everything except the Christmas tree". Claude Haiku picks from a fixed set of actions, and the server runs them through the same paths as the buttons. Optional: needs your own Anthropic API key, with a daily cap and a monthly cost shown in Settings.
+- **LightEmUp Express** (`/express`): a tiny, React-free page of big buttons ("All lights off", "Living Room · Incandescent 100%") for a phone's home screen, with an Ask box. You edit the buttons in Settings.
+- **Paint** (`POST /api/paint`, `tools/paint.py`): try colors on named lights right now, no AI, nothing saved.
+
+### Reliability
+- **Hue verify-and-repair**: the bridge says "200" when it queues a command, not when a bulb gets it, so the server reads lights back afterwards and re-sends what didn't land, without undoing a newer command or a person's change. Hue sends are spaced to avoid bursts, whole-room on/off uses one bridge group command, and bulbs known to miss commands get early repeats.
+- **Govee power and level checks** read each light back after an on/off, and a background status check (every 5 minutes by default) picks up changes made by Alexa, Google Home or the Govee app. It also tells you when a light dropped off the network or re-paired with **LAN Control switched off**.
+- **Delivery health** (Settings): how often commands had to be re-sent, on which lights, how long Hue lights dropped out, and the Hue Zigbee channel.
+- **Power recovery**: after a real outage (not a planned reboot), resume the last state or keep the lights off overnight.
+- **Housekeeping**: Hue lights that were re-paired under a new id ("phantoms") can be removed in one click, and a light gone for 5+ days gets a header badge.
+
+### Settings and admin
+- **Backup / restore**: export every setting as one JSON file to your browser, and import it with a preview of what changes (works across versions).
+- **Usage log**: which screens and actions each browser actually uses, named per device.
+- Server logs viewer, version and build hash in About, restart/shut down, nicknames, and Govee status-check interval.
+- Responsive throughout, from a 390px phone to a desktop.
 
 ## Quick Start
 
@@ -61,194 +83,120 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Open `http://localhost:8420` in your browser. That's it.
+Open `http://localhost:8420`.
 
 ### 3. Connect your lights
 
-- **Hue**: Click the Hue badge in the header, press the physical button on your bridge, then click Pair
-- **Govee**: Devices are auto-discovered if LAN Control is enabled in the Govee Home app
+- **Hue**: the setup wizard finds the bridge; press its link button when asked.
+- **Govee**: discovered automatically once **LAN Control** is on for each light in the Govee Home app. Per-segment colors on most segmented lights go through the Govee Platform API v2, which needs a free Govee developer API key (`govee_api_key` in `config.json`).
+- **Kasa**: Settings → Kasa Switches scans the network; pick a room for each switch. Only switches on Kasa's original local protocol work (newer firmware that requires a login doesn't).
+- **AiDot**: Settings → AiDot Lights → sign in once with your AiDot account. Only the lights' keys are kept, never the password. Then pick a room.
+- **Ask** (optional): Settings → Ask → paste an Anthropic API key.
 
-### Desktop Shortcut (Windows)
-
-Run the shortcut installer for a one-click launcher on your Desktop and Start Menu:
+### Desktop shortcut (Windows)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install-shortcut.ps1
 ```
 
-This creates a shortcut that silently starts the server (if not already running) and opens the browser — no console window.
-
-## Lightning Storm Scene
-
-A scene engine that simulates realistic thunderstorms by flashing lights in randomized bursts with synced thunder audio.
-
-| Preset      | Gap Between Flashes | Burst Size | Feel                    |
-|-------------|---------------------|------------|-------------------------|
-| Realistic   | 15–60 seconds       | 1–2        | Distant summer storm    |
-| Slow        | 5–20 seconds        | 1–2        | Approaching storm       |
-| Medium      | 1.5–6 seconds       | 1–3        | Active storm            |
-| Fast        | 0.5–2 seconds       | 2–5        | Intense storm           |
-| Epilepsy    | 80–400 ms           | 4–8        | Strobe (use with care)  |
-
-Features:
-- **Thunder sound effects** — browser-synthesized thunder synced to flashes via Server-Sent Events
-- **Funny mode** — replaces thunder with 20 real fart sound effects
-- **Immediate vs. delayed** thunder timing toggle
-- **Storm start delay** — configurable 0–120 second delay (default 7 s). Lights drop to the dim background immediately on start, then hold for the delay before any flashing or thunder begins.
-- **Govee flash participation** — Govee lights can flash alongside Hue, or hold a background glow. (Note: Govee LAN devices animate color changes too slowly to produce a crisp flash; the toggle defaults to background-only.)
-- **Per-segment flashing** — on compatible Govee devices (e.g. Hexa Panels), individual panels flash independently
-- **Fixture-aware flashing** — bulbs grouped into a fixture share a single flash pattern so the whole housing reads as one light source. Multi-segment Govee devices in a fixture also collapse to whole-device mode.
-- **Advanced controls** — fine-tune gap timing, flash duration, burst count, and inter-burst gaps
-
-## Architecture
-
-```
-backend/
-  main.py             # FastAPI server — endpoints, config persistence
-  discovery.py        # Device discovery & control (Hue REST, Govee UDP, Razer, V2 cloud)
-  scenes.py           # Lightning scene engine with async pattern generation
-  razer_keeper.py     # Background refresher that re-sends razer segment colors
-                      # every 45s so hexa panels don't revert to default
-  segment_state.py    # In-memory tracker of last-known per-segment colors
-                      # + device-level brightness, exposed via /api/govee/segment-state
-  version.py          # Single source of truth for the app version
-  requirements.txt    # Python deps (fastapi, uvicorn, httpx)
-  start.ps1           # PowerShell launcher
-  config.json         # LOCAL ONLY (gitignored) — IPs, credentials, rooms, prefs
-  logs/               # Rotating server logs (48h retention, gitignored)
-  static/
-    index.html        # HTML shell — loads React/Babel CDN + component scripts
-    js/
-      utils.js              # React hooks, API wrapper, color utilities, SKU names,
-                            # PickerStyleContext (HueBar / ColorWheel)
-      audio.js              # Thunder synth, fart sounds
-      components-shared.js  # ColorPicker, ColorWheel, HueBar, Slider, RgbSliderInput
-      light-card.js         # Per-device card (Whole/Segments toggle, segment swatches)
-      lightning-panel.js    # Lightning storm scene UI
-      room-map.js           # 2D floor plan & linear layout (drag/drop, fixtures)
-      color-mode.js         # Room scenes: Palette, Gradient, Tonal, Custom, Beacon
-      room-section.js       # Room grouping; Map lives inside Room Controls
-      room-assignment.js    # Drag-based room assignment UI
-      setup-wizard.js       # Hue Bridge pairing wizard
-      server-logs.js        # Server logs modal
-      app.js                # Main App component + render
-    sounds/             # Audio assets (fart sound effects for funny mode)
-deploy/                 # Raspberry Pi deployment artifacts (see below)
-  install.sh            # First-time installer (apt deps, venv, systemd, avahi)
-  update.sh             # Pull-and-restart deploy helper (run via SSH)
-  lightemup.service     # systemd unit (User=pi, Restart=always)
-  lightemup.avahi.service  # mDNS advertisement so lightemup.local resolves
-  README.md             # Pi setup walkthrough
-launch.ps1              # Silent launcher (starts server + opens browser)
-launch.vbs              # VBScript wrapper for no-console-window launch
-install-shortcut.ps1    # Desktop/Start Menu shortcut installer
-```
-
-- **Backend**: Python FastAPI. Hue via local REST API, Govee via UDP (LAN protocol + Razer per-segment) and httpx (V2 cloud per-segment).
-- **Frontend**: Modular React app split across 12 component files — React and Babel load from CDN, no build step, Babel transpiles in-browser. A single `PickerStyleContext` is the only context; everything else flows as props.
-- **Config**: `config.json` stores bridge credentials, rooms, nicknames, room layouts, fixtures, lightning settings, per-device modes, known Govee devices, and UI prefs (gitignored).
-- **Logging**: root logger writes to `backend/logs/server.log` with `TimedRotatingFileHandler` rotating hourly, 48 backups retained. Console output is preserved for `journalctl`.
-
-## API Endpoints
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/discover/hue` | Discover Hue bridges |
-| POST | `/api/hue/pair` | Pair with a Hue bridge |
-| GET | `/api/hue/lights` | List Hue lights |
-| POST | `/api/hue/light` | Control a Hue light (supports RGB) |
-| GET | `/api/discover/govee` | Discover Govee LAN devices (returns seen + missing lists) |
-| POST | `/api/govee/control` | Control a Govee device (whole-device) |
-| DELETE | `/api/govee/known/{mac}` | Forget a known Govee device |
-| GET | `/api/rooms` | Get room assignments |
-| POST | `/api/rooms` | Save room assignments |
-| POST | `/api/rooms/control` | Control all lights in a room |
-| GET | `/api/config` | Get current configuration |
-| POST | `/api/nicknames` | Set a device nickname |
-| GET | `/api/nicknames` | Get all nicknames |
-| POST | `/api/scenes/lightning/start` | Start lightning scene for a room |
-| POST | `/api/scenes/lightning/stop` | Stop lightning scene for a room |
-| GET | `/api/scenes/lightning/status` | Get rooms with active lightning |
-| GET | `/api/scenes/lightning/events/{room}` | SSE stream of flash events (for thunder) |
-| GET | `/api/scenes/lightning/settings/{room}` | Get saved lightning settings |
-| POST | `/api/scenes/lightning/settings` | Save lightning settings |
-| POST | `/api/govee/segment-mode` | Toggle per-segment mode for a device |
-| POST | `/api/govee/segment-count` | Set segment count for a device |
-| GET | `/api/govee/segment-info` | Get segment capabilities for all SKUs |
-| POST | `/api/govee/segment-control` | Control a single segment (cloud_v2 or razer) |
-| POST | `/api/govee/segments-bulk` | Razer: set all segments + brightness in one packet |
-| POST | `/api/govee/segments-brightness` | Re-scale segment colors by a new device-level brightness |
-| GET | `/api/govee/segment-state` | Last-known per-segment colors + brightness per device |
-| GET | `/api/fixtures` | Get all fixtures |
-| POST | `/api/fixtures` | Create/update a fixture |
-| DELETE | `/api/fixtures/{fixture_id}` | Delete a fixture |
-| POST | `/api/device-modes` | Persist a device's Whole/Segments preference |
-| POST | `/api/device-modes/bulk` | Persist many device modes at once |
-| GET | `/api/room-layouts/{room}` | Get room layout |
-| POST | `/api/room-layouts` | Save/update room layout |
-| DELETE | `/api/room-layouts/{room}` | Delete room layout |
-| GET | `/api/room-presets/{room}` | Get saved room presets |
-| POST | `/api/room-presets` | Save room presets |
-| POST | `/api/ui-prefs` | Persist UI preferences (picker style, saturation floor) |
-| GET | `/api/version` | Version + git hash + commit date |
-| GET | `/api/logs` | Last N lines of server log (level filter optional) |
-| POST | `/api/server/shutdown` | Shut down the server |
-| POST | `/api/server/restart` | Restart the server (works on Windows + systemd) |
-
-## Govee Per-Segment Control
-
-Two protocols are used for per-segment color control depending on the device:
-
-### Razer Protocol (LAN, H6061 Hexa Panels)
-An undocumented binary protocol sent over the local UDP port. The full N-segment color array is sent in one packet. Razer mode auto-disables after ~60 seconds of no LED data, so the backend's `razer_keeper` re-sends the same packet every 45 seconds to keep static colors visible indefinitely. The keepalive is canceled automatically when the user issues a whole-device command or starts a lightning scene on the device.
-
-The same protocol is used by the lightning scene to flash individual Hexa panels independently — that path uses its own keepalive plus per-segment patterns.
-
-**Confirmed working:** H6061 Glide Hexa Light Panels (7 segments)
-
-### Govee Platform API v2 (Cloud, H7065/H7066 Outdoor Spotlights)
-The Outdoor Spotlights 2-Pack and 4-Pack do not respond to the Razer protocol. Per-segment control is only available via the Govee Platform API v2. A Govee Developer API key is required — set `govee_api_key` in `config.json`.
-
-**Confirmed working:** H7065 Outdoor Spotlights 2-Pack (2 segments), H7066 4-Pack (4 segments)
-
-The V2 API enforces a ~1 req/sec rate limit, so applying a color gradient to multiple segments takes a few seconds.
-
-### How to use it from the UI
-
-- **Per light**: each segment-capable Govee device in the Lights list has a "Whole light / Segments" toggle (persisted per device, accessible while the light is off). In Segments mode, tap a segment swatch to select it, then pick a color — the brightness slider re-scales every segment so colors are preserved.
-- **At the room level**: open Color Mode and use the "Address segments" toggle at the top. **Individually** (default) treats each panel as its own entry for Palette/Gradient/Tonal/Beacon/Custom; **As a unit** treats the device as a single light.
-- **On the map**: each segment-capable device has an inline expand badge to lay out its panels explicitly on the floor plan; segment positions are used by Gradient and Beacon for spatial variation.
+Creates a Desktop / Start Menu shortcut that starts the server silently (if needed) and opens the browser.
 
 ## Raspberry Pi Deployment
 
-The `deploy/` directory contains everything needed to run LightEmUp 24/7 on a Raspberry Pi (tested on Pi 4B with Pi OS Lite 64-bit). After flashing the SD card and SSHing in:
+The `deploy/` directory runs LightEmUp 24/7 as a systemd service (tested on a Pi 4B with Pi OS Lite 64-bit):
 
 ```bash
 git clone https://github.com/dancfuller/LightEmUp.git ~/lightemup
 bash ~/lightemup/deploy/install.sh
 ```
 
-`install.sh` installs apt deps, creates the venv, installs `lightemup.service` under systemd with `Restart=always`, and registers an Avahi mDNS advertisement so the Pi resolves as `lightemup.local` on the LAN.
+`install.sh` installs the apt dependencies, the venv, the `lightemup` systemd unit (`Restart=always`) and an Avahi advertisement so the Pi answers as `lightemup.local`.
 
-Subsequent updates from a dev machine:
+Updates from a dev machine:
 
 ```bash
 ssh -t pi@lightemup '~/lightemup/deploy/update.sh'
 ```
 
-`update.sh` pulls main, refreshes pip deps, reinstalls the systemd unit if it changed, and restarts the service.
+`update.sh` checks it can restart **before** changing anything, then pulls, installs the pinned Python packages, installs the frontend compiler (esbuild), restarts, and prints the running version next to the expected git hash. Run `sudo ~/lightemup/deploy/install-sudoers.sh` once to allow the restart without a password, after which deploys run unattended (`ssh pi@lightemup '~/lightemup/deploy/update.sh'`). See `deploy/README.md`.
 
-See `deploy/README.md` for the full walkthrough.
+## Architecture
+
+```
+backend/
+  main.py              # FastAPI app: every endpoint, config persistence, the scheduler,
+                       # verify-and-repair, status checks, power recovery
+  discovery.py         # Hue REST + Govee LAN/Razer/cloud v2 discovery and control
+  scenes.py            # Lightning storm engine
+  lightshow.py         # Light show pattern math (pure: positions + colors + step)
+  palettes.py          # Palette library loader + random pick for schedules
+  palette_library.json # SOURCE OF TRUTH for the 146 palettes (browser copy is generated)
+  presets.py           # Team / college / flag colors for the server, parsed from the JS data
+  ask.py               # Ask: prompt, action list, loop, daily cap (Claude Haiku)
+  kasa.py              # Kasa local protocol (TCP/UDP 9999)
+  aidot.py             # AiDot local protocol (TCP 10000, AES) + the one-time sign-in
+  usage_log.py         # Usage log (its own files, not config.json)
+  razer_keeper.py      # Keeps Razer-mode segment colors alive (the protocol times out at 60s)
+  segment_state.py     # Last-known per-segment colors
+  version.py           # The app version (single source of truth)
+  config.json          # LOCAL ONLY (gitignored): bridge credentials, rooms, settings
+  static/
+    index.html         # Shell: CSS, React from CDN, component scripts
+    express.html       # /express: big-button page, no React
+    js/                # ~28 component files (rooms, light cards, scenes, map, schedules,
+                       # light shows, zones, Ask, Express, backups, delivery health, ...)
+deploy/                # install.sh, update.sh, install-sudoers.sh, install-esbuild.sh,
+                       # systemd unit, Avahi service
+tools/
+  build-palette-library.py  # Regenerates static/js/palette-library.js from the JSON (self-checking)
+  build-location-data.py    # Regenerates offline ZIP/city coordinates
+  hex_calibration.py        # Interactive Govee color calibration against Hue bulbs
+  paint.py                  # Try colors on named lights via /api/paint
+  preview/                  # Headless screenshot harness for the UI against live data
+```
+
+- **Backend**: Python FastAPI. All the logic lives on the server: scenes are applied, schedules fired, light shows run and lights verified there, so browsers are just views. Live updates reach every open page over Server-Sent Events (`/api/events`).
+- **Frontend**: React 18 from a CDN, written as plain JSX files with no build step to run. The server compiles them with esbuild at startup and falls back to in-browser Babel if esbuild isn't installed.
+- **Config**: one `config.json`, written atomically with rolling backups so a power cut can't truncate it.
+
+## API Overview
+
+Every endpoint is under `/api/`. Main groups:
+
+| Area | Endpoints |
+|------|-----------|
+| Discovery | `GET /discover/hue`, `/discover/govee` (live scan), `/discover/govee/cached` (instant), `/discover/all` |
+| Hue | `POST /hue/pair`, `GET /hue/lights`, `POST /hue/light`, `GET /hue/groups`, `GET /hue/phantoms`, `POST /hue/phantoms/remove` |
+| Govee | `POST /govee/control`, segment endpoints (`/govee/segment-*`, `/govee/segments-*`), `/govee/scene-address`, `/govee/color-calibration`, `/govee/status-refresh`, `DELETE /govee/known/{mac}` |
+| Kasa | `GET /kasa/devices`, `POST /kasa/control`, `DELETE /kasa/{slug}` |
+| AiDot | `GET /aidot/devices`, `POST /aidot/control`, `/aidot/signin`, `/aidot/signout`, `/aidot/max-level`, `/aidot/color-calibration`, `DELETE /aidot/{slug}` |
+| Rooms | `GET/POST /rooms`, `/rooms/control`, `/rooms/white`, `/rooms/rename`, `/rooms/exclude`, `/rooms/leave-changes`, `GET /rooms/status`, `/rooms/reapply`, `DELETE /rooms/{room}`; `POST /all/control` |
+| Zones | `GET/POST /zones`, `/zones/control`, `/zones/rename`, `DELETE /zones/{zone}` |
+| Layouts and fixtures | `/room-layouts`, `/fixtures` |
+| Scenes and palettes | `POST /scenes/room-apply` (+ `/cancel`, `/check`), `GET /palettes`, `POST /palettes/apply`, `POST /paint` |
+| Light shows | `GET/POST /lightshow`, `/lightshow/step`, `/lightshow/previews`, `DELETE /lightshow/{room}` |
+| Lightning | `/scenes/lightning/start`, `/stop`, `/status`, `/settings`, `/events/{room}` (SSE) |
+| Schedules | `GET/POST /schedules`, `DELETE /schedules/{id}`, `GET/POST /location` |
+| Ask and Express | `POST /ask`, `GET /ask/status`, `POST /ask/key`; `GET/POST /express`, `/express/press` |
+| Favorites | `/favorites` (colors), `/favorite-lights` |
+| Health and devices | `GET /health/delivery`, `GET /devices/stale`, `POST /identify`, `/power-recovery` |
+| Settings | `GET /config`, `GET /config/export`, `POST /config/import`, `/nicknames`, `/ui-prefs`, `/calibration/*` |
+| Server | `GET /version`, `GET /logs`, `GET /events` (SSE), `/usage/*`, `/server/restart`, `/server/shutdown` |
+
+## Govee Segments
+
+- Most segmented Govee lights (hexa panels, globe, rope, outdoor spotlights) take per-segment colors through the **Govee Platform API v2**, a cloud API limited to roughly one call per second. LightEmUp groups segments by color into as few calls as possible, so a palette on a 7-panel hexa takes a few seconds, shown as progress. Changing a level is one local command and doesn't repaint.
+- The **Razer LAN protocol** (local, the whole segment array in one packet) is used for per-panel lightning flashes. The light reverts after ~60 seconds without data, so `razer_keeper` re-sends while it's in use.
 
 ## Firewall
 
-If accessing from another device on your network, allow the server port:
+To reach the app from other devices:
 
 ```powershell
 New-NetFirewallRule -DisplayName "LightEmUp" -Direction Inbound -Protocol TCP -LocalPort 8420 -Action Allow
 ```
 
-If Govee devices aren't discovered, allow the UDP discovery ports:
+If Govee lights aren't discovered, allow the LAN ports:
 
 ```powershell
 New-NetFirewallRule -DisplayName "Govee LAN Discovery" -Direction Inbound -Protocol UDP -LocalPort 4001,4002 -Action Allow
@@ -256,38 +204,34 @@ New-NetFirewallRule -DisplayName "Govee LAN Discovery" -Direction Inbound -Proto
 
 ## Requirements
 
-- **Python 3.10+** — must be on your system PATH
-- **Internet connection** — required on first launch only (React/Babel load from CDN)
-- Philips Hue Bridge on the same network (optional)
-- Govee devices with LAN Control enabled in the Govee Home app (optional)
+- **Python 3.10+** with the packages in `backend/requirements.txt` (FastAPI, Uvicorn, httpx, astral, anthropic, cryptography).
+- Internet on the first page load (React comes from a CDN). After that, internet is needed only for: Govee per-segment colors (Govee cloud), the one-time AiDot sign-in, and Ask (Anthropic API).
+- Any of: a Philips Hue Bridge, Govee lights with LAN Control on, Kasa switches on the original local protocol, AiDot lights.
 
-### Windows Notes
+### Windows notes
 
-- **PowerShell execution policy**: If you get "running scripts is disabled", run once in an admin PowerShell:
-  ```powershell
-  Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
-  ```
-- **Python on PATH**: When installing from [python.org](https://www.python.org/downloads/), check "Add python.exe to PATH"
+- If PowerShell says "running scripts is disabled": `Set-ExecutionPolicy RemoteSigned -Scope CurrentUser`.
+- When installing Python from python.org, check "Add python.exe to PATH".
 
 ## Troubleshooting
 
 | Problem | Solution |
 |---------|----------|
-| `python` not recognized | Install Python and ensure it's on PATH. Restart your terminal. |
-| Scripts disabled on this system | Run `Set-ExecutionPolicy RemoteSigned -Scope CurrentUser` in admin PowerShell |
-| UI is blank | Frontend needs internet on first load (CDN). Check your connection and refresh. |
-| Port 8420 in use | Check with `netstat -ano \| findstr :8420` and close the conflicting process |
-| Govee devices not found | Enable LAN Control in Govee Home app. Allow UDP 4001/4002 through firewall. |
-| Can't access UI from phone | Allow TCP 8420 through firewall (see [Firewall](#firewall)) |
+| UI is blank | The first load needs internet for React. Check the connection and reload. |
+| Port 8420 in use | `netstat -ano \| findstr :8420` and close the conflicting process. |
+| Govee lights not found | Turn on LAN Control in the Govee Home app; allow UDP 4001/4002. |
+| A Govee light shows "LAN OFF" | It re-paired with Wi-Fi (often after a power cut) and LAN Control was switched off. Turn it back on in the Govee Home app. |
+| Can't reach the UI from a phone | Allow TCP 8420 through the firewall (see [Firewall](#firewall)). |
+| A light missed a command | Settings → Delivery health shows which lights need re-sends. Persistent misses are usually a weak Zigbee link (or the Zigbee channel shared with Wi-Fi), not the app. |
 
 ## Known Limitations
 
-- Govee Razer per-segment control only confirmed on H6061 Hexa Panels (other razer SKUs may work but are untested)
-- Govee LAN commands are fire-and-forget — the app uses optimistic UI updates
-- Razer protocol has a ~60-second timeout — handled by the `razer_keeper` (static colors) and the scene engine (lightning), but if the backend restarts, the hexa panels revert until the next apply
-- Govee LAN devices animate color changes too slowly to produce a crisp lightning flash — the `govee_flash` toggle in lightning settings defaults off for that reason
-- Cloud V2 per-segment control is rate-limited (~1 req/sec); applying a palette to a 7-panel device takes several seconds
-- Unknown Govee SKUs fall back to showing the model number
+- Govee LAN commands get no acknowledgment, and color can't be read back, so only power and level are checked.
+- Govee per-segment colors need the cloud API and are rate-limited.
+- Govee lights animate color changes slowly, so they hold a glow rather than flash in storms by default.
+- AiDot effects (flame and other light scripts) can't be started locally; use the AiDot app for those.
+- Kasa switches with newer, login-only firmware aren't supported.
+- After a real outage the lights come back on their own power-on setting before the server boots; for a seamless resume, set each light to power on **off** in its maker's app.
 
 ## License
 
