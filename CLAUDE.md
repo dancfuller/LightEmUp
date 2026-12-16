@@ -526,8 +526,10 @@ All endpoints are under `/api/`. Key groups:
   Stick Pro. Settings → AiDot Lights signs in ONCE (the Pi passes the password to AiDot
   and keeps only each light's key, config `aidot_account`, a credential); control is
   then local. In a room (`rooms[*].aidot_devices`, mac slugs) it follows the room's
-  power, level, whites and single colors; a scene or palette only turns it on; no
-  segments, light shows, storms, maps or "Now showing" yet. `POST /api/aidot/max-level`
+  power, level, whites and single colors, and since v3.77.0 it is an ordinary scene
+  light: in the Scenes preview, on the room map, and in the plan
+  (`room-apply`'s `aidot` list; palettes, schedules and Ask include it). No
+  segments, light shows or storms. `POST /api/aidot/max-level`
   is its "◐ Calibrated brightness" (v3.76.1, config `aidot_max_level`): the light's own
   level at 100% here, for a light far brighter than the room. Same first-class treatment
   as Kasa (badge, status check, Delivery health, stale, Favorites, Ask, one-light

@@ -659,6 +659,24 @@ Assigns colors/temperatures across a room's devices and applies them.
   segIndex order. Ties break by device then segIndex. (v3.8.1 grouped EVERY segment by
   device, which was right for synthetic floor-plan strips but reordered laid-out linear
   strips and showed false adjacent repeats — don't go back to unconditional grouping.)
+- **Every color light in the room gets a color, placed on the map or not (v3.77.0).**
+  The panel built its lights from the map's placed positions only, so a light added
+  to a room got NOTHING from Apply until someone laid it out, with no word on screen
+  (the Stick Light, the day it arrived). The Pi's own palette builder always dealt
+  unplaced lights last, so the same room differed by path. Now
+  `unplacedColorKeys` (color lights in the room, not in `layout.devices`, passing
+  the vendor filter) are handled two ways: **nothing placed** → they stand in a row
+  (`placeEntries(k, {x: i*5, y: 0}, true)`) so every mode works; **some placed** →
+  `fillUnplaced` (in `pipeline`, before Scene fill) gives each the preview color on
+  the FEWEST lights (ties by the shuffle seed), avoiding a fixture mate's color, and
+  a segmented one cycles those colors along its segments. An amber note names them
+  ("Not on the room map: Stick Light…") with a link to Room Map (`onNavigateMap`).
+  In the preview they sort last.
+- **AiDot lights are scene lights (v3.77.0).** RoomSection passes `aidotLights`
+  (`aidotSceneLights`: with a key, `capabilities` from `rgbw`/`cct`) and
+  `buildScenePlan` emits `aidot: [{slug, r,g,b | color_temp_kelvin, brightness}]`.
+  They join only with the vendor filter on "All". `lightMap` keys through
+  `deviceKey` now — never rebuild the Hue-or-Govee ternary.
 - **Selectable before layout (v2.17.0):** the mode/palette UI is gated on
   `hasColorLights`, not `hasLayout`, so a palette/scene can be chosen (and persisted)
   before the room map is laid out — a warning banner ("Finish setting up the room layout
@@ -1604,6 +1622,19 @@ The map was unusable crammed into the ~416px controls drawer (`ControlSurface`).
     arrangement AND the open grid to drag into. (An earlier version packed empty
     rows/columns; that collapsed drag space and re-collapsed the layout on every reopen,
     fighting placement — don't reintroduce it.)
+- **Lights one above the other share a spot: a STACK (v3.77.0).** The map is 2D, but
+  the Stick Light stands directly over the Mumford Light. Their honest position is
+  the same cell, so drop one light onto another and they stack (the layout always
+  allowed it; one dot just hid the other). `stackAt` groups placed, unexpanded
+  devices by cell; each member is drawn `STACK_STEP` (0.62 cell) apart vertically,
+  at `dotScale` `STACK_SCALE` (0.8), inside a dashed capsule, and the legend says
+  "stacked with 19". A fixture outline covers the drawn dots (`stackOffset`), so its
+  name doesn't sit on the top one. **Scenes need nothing special:** a shared spot is
+  distance 0, so they're neighbors, and as a fixture its mates are kept to
+  different colors (the palette solver weights mates by closeness, so a stack is the
+  strongest pair). Drag stores the cell, not the drawn offset. AiDot lights are
+  placeable (`aidotLights` prop, with `_controlFn` = app's `controlAidot`), and
+  every key in the file goes through `deviceKey`.
 - **Reachable from Assign Rooms too (v2.20.0):** each `RoomCard` in `room-assignment.js`
   has a collapsible "Map / Layout" subsection that mounts the same `RoomMap` (its
   "Open layout editor" launcher opens the full-window editor) — so you can arrange a

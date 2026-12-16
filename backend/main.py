@@ -1599,20 +1599,33 @@ def _clear_room_excluded(room_name: str, reason: str) -> bool:
     return True
 
 
+def _room_light_keys(room_name: str) -> set:
+    """Every scene-able light in a room as device keys: Hue, Govee and (v3.77.0)
+    AiDot. Kasa switches aren't here: they have no color and no place in a plan."""
+    room = (config.get("rooms", {}) or {}).get(room_name) or {}
+    return ({f"hue:{lid}" for lid in room.get("hue_light_ids", [])}
+            | {f"govee:{s}" for s in room.get("govee_devices", [])}
+            | {f"aidot:{s}" for s in room.get("aidot_devices", [])})
+
+
 def _filter_plan_excluded(req, excluded: set) -> int:
     """Drop excluded devices from a resolved scene plan, in place. Returns how
     many devices were dropped. Govee entries are keyed by mac (falling back to the
     IP's known mac), the same identity room membership uses."""
     if not excluded:
         return 0
-    before = (len(req.hue) + len(req.govee_whole) + len(req.razer) + len(req.cloud))
+    aidot = list(getattr(req, "aidot", None) or [])
+    before = (len(req.hue) + len(req.govee_whole) + len(req.razer) + len(req.cloud) + len(aidot))
     keep_gv = lambda ip, mac: gv_key_for_ip(ip, mac) not in excluded
+    if aidot:
+        req.aidot = [t for t in aidot if f"aidot:{t.slug}" not in excluded]
     req.hue = [t for t in req.hue if f"hue:{t.light_id}" not in excluded]
     req.govee_whole = [t for t in req.govee_whole if keep_gv(t.ip, t.mac)]
     req.razer = [t for t in req.razer if keep_gv(t.ip, t.mac)]
     req.cloud = [d for d in req.cloud if keep_gv(d.ip, d.device_mac)]
     req.base_seeds = [s for s in req.base_seeds if keep_gv(s.ip, s.mac)]
-    return before - (len(req.hue) + len(req.govee_whole) + len(req.razer) + len(req.cloud))
+    return before - (len(req.hue) + len(req.govee_whole) + len(req.razer) + len(req.cloud)
+                     + len(getattr(req, "aidot", None) or []))
 
 
 async def _apply_room_white(room_name: str, kelvin: int, brightness_pct: int,
@@ -1969,7 +1982,11 @@ def _build_palette_scene(room_name: str, palette: dict, brightness: int = 100,
 
     hue_keys = [f"hue:{lid}" for lid in room.get("hue_light_ids", [])]
     govee_keys = [f"govee:{slug}" for slug in room.get("govee_devices", [])]
-    ordered = _palette_device_order(room_name, hue_keys + govee_keys)
+    # AiDot lights take one color each, like a whole Govee light (v3.77.0);
+    # only those with a key and color (a light with no key can't be driven).
+    aidot_keys = [f"aidot:{slug}" for slug in room.get("aidot_devices", [])
+                  if _aidot_light(slug) and (_aidot_known().get(slug) or {}).get("rgbw", True)]
+    ordered = _palette_device_order(room_name, hue_keys + govee_keys + aidot_keys)
 
     bri254 = max(1, min(254, round(brightness * 254 / 100)))
 
@@ -1979,9 +1996,13 @@ def _build_palette_scene(room_name: str, palette: dict, brightness: int = 100,
     # so the DEALING below can happen in whatever order the room's shape calls
     # for, separately from building the payload.
     plan = []   # (key, kind, details) in device order; kind: hue | whole | segments
+    aidot = []
     for key in ordered:
         if key.startswith("hue:"):
             plan.append((key, "hue", None))
+            continue
+        if key.startswith("aidot:"):
+            plan.append((key, "aidot", None))
             continue
         slug = key[6:]
         mac, info = _gv_info_for_slug(slug)
@@ -2043,6 +2064,11 @@ def _build_palette_scene(room_name: str, palette: dict, brightness: int = 100,
                                       brightness=bri254,
                                       label=_device_label(key, f"Light {key[4:]}")))
             continue
+        if kind == "aidot":
+            r, g, b = dealt[(key, None)]
+            aidot.append(SceneAidot(slug=key[6:], on=True, r=r, g=g, b=b,
+                                    brightness=brightness, label=_aidot_name(key[6:])))
+            continue
 
         slug, mac, ip, sku = d["slug"], d["mac"], d["ip"], d["sku"]
         label, count, protocol = d["label"], d["count"], d["protocol"]
@@ -2078,11 +2104,11 @@ def _build_palette_scene(room_name: str, palette: dict, brightness: int = 100,
                                                r=r, g=g, b=b,
                                                brightness=brightness, label=label))
 
-    if not (hue or govee_whole or razer or cloud):
+    if not (hue or govee_whole or razer or cloud or aidot):
         return None
     return SceneApplyRequest(room=room_name, brightness=brightness,
                              base_seeds=base_seeds, hue=hue, govee_whole=govee_whole,
-                             razer=razer, cloud=cloud,
+                             razer=razer, cloud=cloud, aidot=aidot,
                              label=f"Palette · {palette['name']}")
 
 
@@ -8404,6 +8430,19 @@ class SceneGoveeWhole(BaseModel):
     label: Optional[str] = None
 
 
+class SceneAidot(BaseModel):
+    """One AiDot light in a scene (v3.77.0): a color or a white, at a level in
+    the app's 1–100 (the Pi scales it by the light's calibrated brightness)."""
+    slug: str
+    on: bool = True
+    r: Optional[int] = None
+    g: Optional[int] = None
+    b: Optional[int] = None
+    color_temp_kelvin: Optional[int] = None
+    brightness: Optional[int] = None
+    label: Optional[str] = None
+
+
 class SceneBaseSeed(BaseModel):
     ip: str
     mac: Optional[str] = None          # stable identity (see SceneGoveeWhole.mac)
@@ -8448,6 +8487,10 @@ class SceneApplyRequest(BaseModel):
     govee_whole: list[SceneGoveeWhole] = []
     razer: list[SceneRazer] = []
     cloud: list[SceneCloudDevice] = []
+    # AiDot lights (v3.77.0). None = a plan made before AiDot lights were in
+    # scenes (a saved scene schedule): the Pi then picks their color from the
+    # plan itself (_aidot_scene_look). A list, even empty, is the plan's word.
+    aidot: Optional[list[SceneAidot]] = None
     # Human name for the look ("Palette · Sunset", "Chicago Bears"). Only the
     # browser knows it — the scene math lives there — so it rides along with the
     # resolved plan and is stored verbatim for the room header's "Now showing".
@@ -8492,6 +8535,81 @@ def _scene_emit(scope: str, room: str, **fields):
     publish_event("scene_apply", scope=scope, room=room, **fields)
 
 
+async def _aidot_scene_send(room: str, entries: list) -> None:
+    """Send a scene plan's AiDot entries (v3.77.0), one light at a time (each is
+    a short TCP round trip). Never raises."""
+    sent = False
+    for t in entries:
+        if t.slug not in _aidot_known():
+            continue
+        color = (t.r, t.g, t.b) if t.r is not None else None
+        try:
+            await _aidot_send(t.slug, on=t.on, brightness=t.brightness, color=color,
+                              kelvin=None if color else t.color_temp_kelvin,
+                              why=f"{room} scene")
+            sent = True
+        except Exception:
+            log.exception("AiDot: scene send to %s failed", t.slug)
+    if sent:
+        publish_event("aidot")
+
+
+def _aidot_scene_look(req: SceneApplyRequest) -> dict:
+    """What a room's AiDot lights show for a scene or palette (v3.76.4). They have
+    no place in the plan the browser resolves, so the Pi picks from the plan: the
+    look's color used on the FEWEST lights (ties at random), which adds the most to
+    the room. A plan of whites gives its most common white. Brightness is the
+    look's level. Nothing usable (an empty plan) → {} (just turn on, as before)."""
+    counts: dict = {}
+
+    def add(c):
+        try:
+            t = tuple(max(0, min(255, int(v))) for v in c)
+        except (TypeError, ValueError):
+            return
+        if len(t) == 3:
+            counts[t] = counts.get(t, 0) + 1
+
+    for h in req.hue:
+        if h.on and h.r is not None:
+            add((h.r, h.g, h.b))
+    for g in req.govee_whole:
+        if g.on and g.r is not None:
+            add((g.r, g.g, g.b))
+    for rz in req.razer:
+        for c in rz.colors or []:
+            add(c)
+    for cd in req.cloud:
+        for grp in cd.groups:
+            if grp.r is not None:
+                add((grp.r, grp.g, grp.b))
+    # The level the plan's lights are given (the median), else the request's own.
+    levels = sorted([round(int(h.brightness) * 100 / 254) for h in req.hue
+                     if h.on and h.brightness is not None]
+                    + [int(g.brightness) for g in req.govee_whole
+                       if g.on and g.brightness is not None]
+                    + [int(s.brightness) for s in req.base_seeds
+                       if getattr(s, "brightness", None) is not None])
+    bri = levels[len(levels) // 2] if levels else int(req.brightness or 100)
+    bri = max(1, min(100, bri))
+    if counts:
+        fewest = min(counts.values())
+        return {"color": random.choice([c for c, n in counts.items() if n == fewest]),
+                "brightness": bri}
+    whites: dict = {}
+    for h in req.hue:
+        if h.on and h.color_temp:
+            k = int(round(1_000_000 / max(153, min(500, int(h.color_temp))) / 50) * 50)
+            whites[k] = whites.get(k, 0) + 1
+    for g in req.govee_whole:
+        if g.on and g.color_temp_kelvin:
+            k = int(round(int(g.color_temp_kelvin) / 50) * 50)
+            whites[k] = whites.get(k, 0) + 1
+    if whites:
+        return {"kelvin": max(whites, key=whites.get), "brightness": bri}
+    return {}
+
+
 async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False):
     room = req.room
     scope = req.scope or req.room
@@ -8507,10 +8625,19 @@ async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False)
     # (v3.72.0). A scoped (one-light) apply is not about the room.
     if not req.scope and not getattr(req, "animate_only", False):
         _kasa_room_power_soon(room, True, f"{room} scene")
-        # AiDot lights aren't in scene plans yet (v3.76.0): a whole-room look only
-        # turns them on, keeping their own color, unless excluded.
-        _aidot_room_soon(room, on=True, why=f"{room} scene",
-                         skip=frozenset(_room_excluded(room) if _honors_exclusions(req.source) else ()))
+    # AiDot lights are in the plan since v3.77.0, each with its own color; they
+    # go out over their own local connection, beside the Hue and Govee work.
+    # A plan from before that (a saved scene schedule, aidot is None) has no
+    # word on them, so the Pi gives each one a color from the look itself —
+    # the one on the fewest lights — as v3.76.4 did. Excluded lights are left.
+    if not getattr(req, "animate_only", False):
+        if req.aidot is not None:
+            if req.aidot:
+                asyncio.create_task(_aidot_scene_send(room, list(req.aidot)))
+        elif not req.scope:
+            _aidot_room_soon(room, on=True, why=f"{room} scene",
+                             **_aidot_scene_look(req),
+                             skip=frozenset(_room_excluded(room) if _honors_exclusions(req.source) else ()))
     # Suppress the noisy per-call device events for this task's context; we emit
     # one "config" refresh at the end instead.
     _suppress_publish.set(True)
@@ -8989,6 +9116,9 @@ def _scene_swatches(req: "SceneApplyRequest") -> list:
         for grp in cd.groups:
             if grp.r is not None:
                 colors.append([grp.r, grp.g, grp.b])
+    for a in getattr(req, "aidot", None) or []:          # v3.77.0
+        if a.r is not None:
+            colors.append([a.r, a.g, a.b])
     return _dedupe_swatches(colors)
 
 
@@ -9075,8 +9205,7 @@ def record_room_applied(room: str, kind: str, label: str,
         # whole room (v3.59.0); the header says "· 3 excluded". Schedules set
         # everything, and power was never filtered, so neither is marked.
         if kind in ("scene", "white", "color") and _honors_exclusions(source):
-            room_keys = ({f"hue:{lid}" for lid in (config.get("rooms", {}).get(room) or {}).get("hue_light_ids", [])}
-                         | {f"govee:{s}" for s in (config.get("rooms", {}).get(room) or {}).get("govee_devices", [])})
+            room_keys = _room_light_keys(room)
             n = len(_room_excluded(room) & room_keys)
             if n:
                 entry["excluded"] = n
@@ -10971,10 +11100,11 @@ async def _ask_lights() -> list:
     return out
 
 
-# Light kinds a palette, a scoped paint or a light show can't place a color on yet:
-# scene plans know Hue and Govee only. Kasa never has a color; AiDot does, but only
-# room whites/colors/levels and its own card reach it (v3.76.0).
-_ASK_NO_PALETTE = ("kasa", "aidot")
+# Light kinds a palette or a scoped paint can't place a color on: Kasa never has
+# a color. AiDot lights joined scene plans in v3.77.0, so they take palettes, but
+# light shows still know only Hue and Govee.
+_ASK_NO_PALETTE = ("kasa",)
+_ASK_NO_SHOW = ("kasa", "aidot")
 
 
 def _ask_pick_light(lights: list, name: str, room: Optional[str] = None) -> dict:
@@ -11215,8 +11345,7 @@ async def _ask_apply_palette(targets: list, palette: Optional[str] = None,
             req = _build_palette_scene(r, chosen, b)
             if req is None:
                 raise ask.AskError(f"{r} has no lights a palette can use.")
-            room_keys = {f"hue:{lid}" for lid in config["rooms"][r].get("hue_light_ids", [])} | \
-                        {f"govee:{s}" for s in config["rooms"][r].get("govee_devices", [])}
+            room_keys = _room_light_keys(r)
             _filter_plan_excluded(req, room_keys - keys)
             req.scope = next(iter(keys)) if len(keys) == 1 else f"{r}|ask|{'+'.join(sorted(keys))}"
             req.label, req.source, req.source_detail = f"Palette · {chosen['name']}", ASK_SOURCE, "Ask"
@@ -11299,8 +11428,7 @@ async def paint(req: PaintRequest):
         plan = _build_palette_scene(r, chosen, b)
         if plan is None:
             raise HTTPException(400, f"{r} has no lights a palette can use")
-        room_keys = ({f"hue:{lid}" for lid in config["rooms"][r].get("hue_light_ids", [])}
-                     | {f"govee:{s}" for s in config["rooms"][r].get("govee_devices", [])})
+        room_keys = _room_light_keys(r)
         _filter_plan_excluded(plan, room_keys - keys)
         plan.scope = next(iter(keys)) if len(keys) == 1 else f"{r}|paint|{'+'.join(sorted(keys))}"
         plan.label, plan.source, plan.source_detail = f"Palette · {chosen['name']}", "app", "paint"
@@ -11325,7 +11453,7 @@ async def _ask_start_light_show(room: str, mode: Optional[str] = None) -> str:
     # Segmented lights hold still by default and excluded lights are left out, so
     # a room of nothing else has nothing to move. Say so rather than start a show
     # that stops itself.
-    mine = [l for l in lights if l["room"] == room_name and l["kind"] not in _ASK_NO_PALETTE]
+    mine = [l for l in lights if l["room"] == room_name and l["kind"] not in _ASK_NO_SHOW]
     held = _lightshow_cfg(room_name).get("segmented", "hold") == "hold"
     movable = [l for l in mine if l["key"] not in _room_excluded(room_name)
                and not (held and l["segmented"])]

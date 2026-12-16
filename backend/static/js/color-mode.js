@@ -663,7 +663,7 @@ function PresetPicker({ items, value, onChange, placeholder, isMobile,
   );
 }
 
-function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlGovee, favorites, onFavoritesChange, nicknames, segmentInfo, roomLayouts, fixtures, onApply, onScheduleLook, minSatEnabled, minSatPct, segmentFillModes, onSegmentFillModeChange, sceneAddress, onSceneAddressChange, savedColorState, lightshow, lightshowPatterns, onLightshowSave, lastApplied, excluded = [] }) {
+function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlGovee, favorites, onFavoritesChange, nicknames, segmentInfo, roomLayouts, fixtures, onApply, onScheduleLook, minSatEnabled, minSatPct, segmentFillModes, onSegmentFillModeChange, sceneAddress, onSceneAddressChange, savedColorState, lightshow, lightshowPatterns, onLightshowSave, lastApplied, excluded = [], aidotLights = [], onNavigateMap }) {
   const isMobile = useIsMobile();
   const [mode, setMode] = useState("palette"); // "palette" | "gradient" | "tonal" | "custom" | "beacon"
   // Color space: "color" (RGB, the default) or "white" (tunable color temperature).
@@ -847,13 +847,13 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
   const allLights = [
     ...hueLights.map(l => ({ ...l, _controlFn: onControlHue })),
     ...goveeDevices.map(d => ({ ...d, _controlFn: onControlGovee })),
+    // AiDot lights (v3.77.0) are ordinary scene lights: one color each. They
+    // arrive with `capabilities` filled in by RoomSection (aidotSceneLights).
+    ...aidotLights,
   ];
 
   const lightMap = {};
-  allLights.forEach(l => {
-    const key = l.type === "hue" ? `hue:${l.id}` : `govee:${goveeSlug(l)}`;
-    lightMap[key] = l;
-  });
+  allLights.forEach(l => { lightMap[deviceKey(l)] = l; });
 
   // Get the active layout for this room
   const layout = roomLayouts?.[roomName];
@@ -891,13 +891,19 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
   // goveeSegmentCount in utils.js for why the two must agree.
   const segCountFor = (light) => goveeSegmentCount(light, segmentInfo);
 
+  // Does the vendor filter let this device into the scene? AiDot lights only
+  // join with "All" (the filter's choices are Hue and Govee).
+  const inVendor = (key) =>
+    effectiveVendor === "all"
+    || (effectiveVendor === "hue" && key.startsWith("hue:"))
+    || (effectiveVendor === "govee" && key.startsWith("govee:"));
+
   const placedColorLights = [];
-  Object.entries(devices).forEach(([key, pos]) => {
+  const placeEntries = (key, pos, unplaced = false) => {
     const light = lightMap[key];
     if (!light?.capabilities?.has_color) return;
-    if (effectiveVendor === "hue" && !key.startsWith("hue:")) return;
-    if (effectiveVendor === "govee" && !key.startsWith("govee:")) return;
-    const segData = segments[key];
+    if (!inVendor(key)) return;
+    const segData = unplaced ? null : segments[key];
     const segCountForDevice = segCountFor(light);
     const addressIndividual = addressModeFor(key) === "segments" && segCountForDevice > 1;
 
@@ -920,12 +926,28 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
           parentKey: key,
           segIndex: i,
           synthetic: true,   // no real per-segment layout — see computePalette
+          ...(unplaced ? { unplaced: true } : {}),
         });
       }
     } else {
-      placedColorLights.push({ key, x: pos.x, y: pos.y });
+      placedColorLights.push({ key, x: pos.x, y: pos.y, ...(unplaced ? { unplaced: true } : {}) });
     }
-  });
+  };
+  Object.entries(devices).forEach(([key, pos]) => placeEntries(key, pos));
+
+  // Color lights in the room that aren't on the map (v3.77.0). A scene used to
+  // skip them without a word, so every light added to a room got nothing from
+  // Apply until someone laid it out. Now they always get a color:
+  //   - nothing placed at all → they stand in a row (so every mode still works);
+  //   - some placed → `fillUnplaced` gives each one of the look's colors after
+  //     the placed lights are colored, the way the Pi deals unplaced lights last.
+  const unplacedColorKeys = allLights
+    .filter(l => l?.capabilities?.has_color)
+    .map(l => deviceKey(l))
+    .filter(k => !devices[k] && inVendor(k));
+  const unplacedNames = unplacedColorKeys.map(k => getDeviceLabel(lightMap[k], nicknames));
+  const nothingPlaced = placedColorLights.length === 0;
+  if (nothingPlaced) unplacedColorKeys.forEach((k, i) => placeEntries(k, { x: i * 5, y: 0 }, true));
 
   const hasLayout = placedColorLights.length > 0;
   const hasColorLights = allLights.some(l => l?.capabilities?.has_color);
@@ -1765,7 +1787,58 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
     // intentionally low-saturation; applyMinSat already leaves those alone.)
     const generatedShades = mode === "tonal" || mode === "gradient";
     const sat = generatedShades ? applyMinSat(raw, minSatEnabled, minSatPct) : raw;
-    return applySegmentFillModes(sat, segmentFillModes);
+    return applySegmentFillModes(fillUnplaced(sat), segmentFillModes);
+  };
+
+  // Lights not on the room map get the look's colors too (v3.77.0), once the
+  // placed lights are colored: each takes the color FEWEST lights have (ties by
+  // the room's shuffle seed), so it adds to the room rather than repeating its
+  // busiest color, and never a color a fixture mate already has if there's
+  // another. A segmented light set to "segments" cycles those colors along its
+  // segments. Position plays no part, which is what the panel's note says.
+  const fillUnplaced = (pv) => {
+    if (!pv || nothingPlaced || unplacedColorKeys.length === 0) return pv;
+    const out = { ...pv };
+    const sig = (c) => c.kelvin != null ? `k${c.kelvin}` : `${c.r},${c.g},${c.b}`;
+    const pool = new Map();   // sig → { color, n }
+    Object.values(out).forEach(c => {
+      const s = sig(c);
+      if (!pool.has(s)) pool.set(s, { color: c, n: 0 });
+      pool.get(s).n++;
+    });
+    if (pool.size === 0) return pv;
+    const rng = seededRng(`${roomName}|unplaced|${shuffleSeed}`);
+    const tie = new Map([...pool.keys()].map(s => [s, rng()]));
+    const mateColors = (key) => {
+      const sigs = new Set();
+      Object.values(fixtures || {}).forEach(fx => {
+        const m = fx.members || [];
+        if (!m.includes(key)) return;
+        m.forEach(o => { if (o !== key && out[o]) sigs.add(sig(out[o])); });
+      });
+      return sigs;
+    };
+    const ranked = (avoid) => [...pool.entries()]
+      .sort(([sa, a], [sb, b]) =>
+        (avoid.has(sa) - avoid.has(sb)) || (a.n - b.n) || (tie.get(sa) - tie.get(sb)))
+      .map(([s, v]) => [s, v]);
+    unplacedColorKeys.forEach(key => {
+      const light = lightMap[key];
+      const n = segCountFor(light);
+      if (addressModeFor(key) === "segments" && n > 1) {
+        const order = ranked(new Set());
+        for (let i = 0; i < n; i++) {
+          const [s, v] = order[i % order.length];
+          out[`${key}:seg${i}`] = { ...v.color };
+          v.n++;
+        }
+      } else {
+        const [s, v] = ranked(mateColors(key))[0];
+        out[key] = { ...v.color };
+        v.n++;
+      }
+    });
+    return out;
   };
   const generatePreview = () => {
     setPreview(pipeline(computeForMode()));
@@ -1775,7 +1848,7 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
   useEffect(() => {
     if (!hasLayout) return;
     setPreview(pipeline(computeForMode()));
-  }, [mode, colorSpace, ctPreset, maxKelvin, baseColor, direction, paletteColors, customColors, customShadeMode, hasLayout, layout, fixtures, beaconSourceKey, brightness, sceneAddress, minSatEnabled, minSatPct, segmentFillModes, shuffleSeed, targetVendor, selectedTeam, selectedNcaa, selectedFlag, presetExcluded]);
+  }, [mode, colorSpace, ctPreset, maxKelvin, baseColor, direction, paletteColors, customColors, customShadeMode, hasLayout, layout, fixtures, beaconSourceKey, brightness, sceneAddress, minSatEnabled, minSatPct, segmentFillModes, shuffleSeed, targetVendor, selectedTeam, selectedNcaa, selectedFlag, presetExcluded, unplacedColorKeys.join("|")]);
 
   // Human-readable name for a preview key ("hue:5", "govee:ip", "govee:ip:seg3")
   // used in the live apply-progress label.
@@ -1854,6 +1927,7 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
     const segmentEntries = entries.filter(([key]) => /^govee:.+:seg\d+$/.test(key));
     const hueEntries = entries.filter(([key]) => key.startsWith("hue:"));
     const goveeEntries = entries.filter(([key]) => /^govee:[^:]+$/.test(key));
+    const aidotEntries = entries.filter(([key]) => key.startsWith("aidot:"));
 
     const segGroups = {};
     segmentEntries.forEach(([key, color]) => {
@@ -1869,7 +1943,7 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
       else cloudGroups.push({ parent, light, segs });
     });
 
-    if (hueEntries.length + goveeEntries.length + segmentEntries.length === 0) return null;
+    if (hueEntries.length + goveeEntries.length + segmentEntries.length + aidotEntries.length === 0) return null;
 
     // ─── Build the plan (the backend owns all timing) ───────────────────
     // Phase-1 base color: seed each cloud device with one of ITS OWN scene
@@ -1943,7 +2017,18 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
       });
     });
 
-    return { room: roomName, brightness, base_seeds, hue, govee_whole, razer, cloud,
+    // AiDot (v3.77.0): one color or white each, over its local connection. The
+    // Pi scales the level by the light's calibrated brightness.
+    const aidot = [];
+    aidotEntries.forEach(([key, color]) => {
+      const light = lightMap[key];
+      if (!light) return;
+      aidot.push(color.kelvin != null
+        ? { slug: key.slice(6), on: true, color_temp_kelvin: color.kelvin, brightness: color.brightness ?? brightness, label: nameForKey(key) }
+        : { slug: key.slice(6), on: true, r: color.r, g: color.g, b: color.b, brightness: color.brightness ?? brightness, label: nameForKey(key) });
+    });
+
+    return { room: roomName, brightness, base_seeds, hue, govee_whole, razer, cloud, aidot,
              label: describeLook() };
   };
 
@@ -2443,13 +2528,23 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
 
       {/* Layout not finished: still let the user pick a palette/scene (it's
           saved), but warn that color separation needs the room laid out. */}
-      {hasColorLights && !hasLayout && (
+      {/* Lights not on the room map still get colors (v3.77.0); say which,
+          and that their position plays no part, with a way to the map. */}
+      {hasColorLights && unplacedColorKeys.length > 0 && (
         <div style={{
           fontSize: 12, color: "#fbbf24", marginBottom: 12, padding: "8px 12px",
           background: "rgba(251,191,36,0.1)", border: "1px solid rgba(251,191,36,0.3)",
           borderRadius: 8, lineHeight: 1.4,
         }}>
-          Finish setting up the room layout in Room Map for better color separation in this room.
+          {nothingPlaced
+            ? <>None of this room's lights are on the room map, so colors go to them in no particular order. </>
+            : <>Not on the room map: <strong>{unplacedNames.join(", ")}</strong>. {unplacedNames.length === 1 ? "It gets" : "They get"} one of the look's colors, but not by where {unplacedNames.length === 1 ? "it is" : "they are"}. </>}
+          {onNavigateMap
+            ? <button onClick={onNavigateMap} style={{
+                background: "none", border: "none", padding: 0, cursor: "pointer",
+                color: "#a5b4fc", textDecoration: "underline", fontSize: 12, fontWeight: 600,
+              }}>Place {unplacedNames.length === 1 && !nothingPlaced ? "it" : "them"} in Room Map</button>
+            : <>Place {unplacedNames.length === 1 && !nothingPlaced ? "it" : "them"} in Room Map to keep neighbors apart.</>}
         </div>
       )}
 
@@ -3153,8 +3248,9 @@ function ColorMode({ roomName, hueLights, goveeDevices, onControlHue, onControlG
                     const segOf = (k) => { const m = k.match(/:seg(\d+)$/); return m ? parseInt(m[1]) : -1; };
                     const posOf = (k) => {
                       const p = placedByKey[k];
-                      if (p && p.synthetic) return devices[parentOf(k)] || { x: 0, y: 0 };
-                      return p || devices[parentOf(k)] || { x: 0, y: 0 };
+                      if (p && p.synthetic) return devices[parentOf(k)] || p;
+                      // Not on the map (v3.77.0): after every placed light.
+                      return p || devices[parentOf(k)] || { x: 1e9, y: 1e9 };
                     };
                     const pa = posOf(aKey), pb = posOf(bKey);
                     if (pa.x !== pb.x) return pa.x - pb.x;

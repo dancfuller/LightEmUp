@@ -296,7 +296,7 @@ function ControlSurface({ view, views, onView, onClose, roomName, isMobile, chil
   );
 }
 
-function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGovee, onControlRoom, favorites, onFavoritesChange, nicknames, onNicknameChange, lightningActive, onLightningStart, onLightningStop, segmentInfo, segmentState, onSegmentStateRefresh, deviceModes, onDeviceModeChange, onDeviceModesBulkChange, sceneAddress, onSceneAddressChange, unassignedDevices, onAssignDevices, onNavigate, segmentFillModes, onSegmentFillModeChange, onSegmentCountChange, roomLayouts, onLayoutChange, fixtures, onFixtureUpsert, onFixtureDelete, minSatEnabled, minSatPct, savedColorState, calibration, onOpenCalibration, onScheduleLook, lastApplied, lastStatus, onReapply, onRecheck, onRoomWhite, lightshow, lightshowPatterns, onLightshowSave, onLightshowStep, excluded = [], onToggleExclude, onReleaseExcluded, kasaLights = [], onControlKasa, renderKasaCard }) {
+function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGovee, onControlRoom, favorites, onFavoritesChange, nicknames, onNicknameChange, lightningActive, onLightningStart, onLightningStop, segmentInfo, segmentState, onSegmentStateRefresh, deviceModes, onDeviceModeChange, onDeviceModesBulkChange, sceneAddress, onSceneAddressChange, unassignedDevices, onAssignDevices, onNavigate, segmentFillModes, onSegmentFillModeChange, onSegmentCountChange, roomLayouts, onLayoutChange, fixtures, onFixtureUpsert, onFixtureDelete, minSatEnabled, minSatPct, savedColorState, calibration, onOpenCalibration, onScheduleLook, lastApplied, lastStatus, onReapply, onRecheck, onRoomWhite, lightshow, lightshowPatterns, onLightshowSave, onLightshowStep, excluded = [], onToggleExclude, onReleaseExcluded, kasaLights = [], onControlKasa, onControlAidot, renderKasaCard }) {
   const isMobile = useIsMobile();
   const [collapsed, setCollapsed] = useState(true);
   // Single overlay surface state — replaces the old per-panel show* booleans.
@@ -346,6 +346,14 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
   // kasaLights also carries the room's AiDot lights (v3.76.0): both are lights
   // outside the Hue/Govee code paths, rendered through renderKasaCard.
   const anyOn = allLights.some(l => l.state?.on) || kasaLights.some(k => k.state?.on);
+  // The room's AiDot lights as SCENE lights (v3.77.0): the Scenes panel and the
+  // room map treat them like any other light, so they need the capabilities a
+  // Hue or Govee light carries. On the map always; in a scene only with a key.
+  const aidotMapLights = kasaLights.filter(l => l.type === "aidot").map(l => ({
+    ...l, capabilities: { has_color: !!l.rgbw, has_color_temp: !!l.cct },
+    _controlFn: onControlAidot || (() => {}),
+  }));
+  const aidotSceneLights = aidotMapLights.filter(l => l.has_key);
   const anyColor = allLights.some(l => l.capabilities?.has_color);
   // A white needs a light that can show one: any color light (by RGB if not
   // natively), or a Hue white-ambiance bulb. Dimmable-only bulbs can't.
@@ -521,6 +529,7 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
       roomName={name}
       segmentState={segmentState}
       hueLights={hueLights} goveeDevices={goveeDevices}
+      aidotLights={aidotMapLights}
       onControlHue={onControlHue} onControlGovee={onControlGovee}
       favorites={favorites} onFavoritesChange={onFavoritesChange}
       nicknames={nicknames} onNicknameChange={onNicknameChange}
@@ -687,6 +696,8 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
         lightshow={lightshow}
         lightshowPatterns={lightshowPatterns}
         excluded={excluded}
+        aidotLights={aidotSceneLights}
+        onNavigateMap={canMap ? () => setSurfaceView("map") : null}
         // Stop / switch pattern from the Scenes panel, and the room record the
         // panel re-checks "is this look already on?" against (v3.56.0).
         onLightshowSave={onLightshowSave ? (patch) => onLightshowSave(name, patch) : null}

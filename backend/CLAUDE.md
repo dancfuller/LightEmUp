@@ -1571,9 +1571,23 @@ dependency; the new dependency is `cryptography`.
 - **In a room it follows power, level, whites and single colors** (`_aidot_room`, from
   `control_room`, `_apply_room_white`, `_apply_room_color`). A color or white implies on.
   A level alone on a light known to be off is saved as a pending level and sent with
-  the next on, the v3.45.0 rule. Excluded lights (looks) and `leave` are honored. **A
-  scene or palette only turns it on** (`_run_scene_apply`): it isn't in the browser's
-  scene plan, maps, light shows, storms or "Now showing" yet. Not in power recovery.
+  the next on, the v3.45.0 rule. Excluded lights (looks) and `leave` are honored.
+  **It is an ordinary SCENE light since v3.77.0**: in the Scenes panel's preview,
+  on the room map (placeable, stackable), and in the plan as
+  `SceneApplyRequest.aidot` (`SceneAidot {slug, on, r,g,b | color_temp_kelvin,
+  brightness}`, app units). `_run_scene_apply` sends it through
+  `_aidot_scene_send`; `_filter_plan_excluded` drops excluded ones;
+  `_build_palette_scene` deals it one color like a whole Govee light (only with a
+  key), so schedules, "Try one now", Ask and paint include it; `_scene_swatches`
+  counts it. `aidot` is **three-state**: a list is the plan's word (`[]` = the
+  vendor filter left it out, so it's left alone); **None = a plan from before
+  v3.77.0** (a saved scene schedule), and then `_aidot_scene_look(req)` (the v3.76.4
+  stopgap) gives it the plan's color used on the FEWEST lights, at the plan's median
+  level, or its most common white. `_room_light_keys(room)` lists Hue + Govee +
+  AiDot keys — use it wherever "the room's other lights" are filtered out of a plan
+  (the paint path, Ask's "these lights"), or an AiDot light gets painted by
+  accident. Ask: `_ASK_NO_PALETTE` is now just Kasa; light shows still skip AiDot
+  (`_ASK_NO_SHOW`). Not in light shows, storms or power recovery.
 - **No read-back check:** `setDevAttrReq` is answered with the light's new attributes,
   so a failure is known at once. On no answer `_aidot_send` rescans and retries once,
   then records `unreachable` in Delivery health. `grep "AiDot"`.
@@ -1602,6 +1616,17 @@ dependency; the new dependency is `cryptography`.
   Forget drops it. The log line shows both: `AiDot: Stick Light set 18% (= 50% here, calibrated to 35%)`.
 - Scratch test (50 checks): the protocol against a fake light on 127.0.0.1, and the
   room paths and calibration with the protocol faked.
+- **Effects (flame etc.) are NOT controllable locally; decided 2026-12-14 to leave
+  them to the AiDot app.** LightEmUp treats the light as one color/white + level light.
+  Tested on the real light: `EffectMode` 1–30 via `setDevAttrReq` is echoed and
+  ignored (stays 65535). A running effect is a "light script": `activeMode` 3 (1 =
+  white), `effectUniqueID` (flame = `p_8888`), `sessionId`; its colors, intensity
+  and speed are NOT reported. Setting `effectUniqueID` / `sessionId` / `activeMode`
+  locally is refused (ack -10 "fail"), and a `runLScript` method gets no answer.
+  python-AiDot starts effects only through the cloud (`/devices/execute/diffCommand`,
+  `runLScript`), which would mean keeping the AiDot password on the Pi. Don't redo
+  this probe; revisit only if the user wants the cloud route.
+  Also seen: `startupOnoff` / `startupLevel` / `startupCCT` (power-on behavior).
 - **Later:** the light reports `stripAdjustCount` and `colorSync`, which may mean
   segments. Segments, scenes and light shows would need it in the browser's scene plan.
 

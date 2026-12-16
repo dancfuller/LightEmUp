@@ -175,8 +175,9 @@ function getDeviceColor(light) {
 }
 
 function getDeviceLabel(light, nicknames) {
-  const key = light.type === "hue" ? `hue:${light.id}` : `govee:${goveeSlug(light)}`;
-  if (nicknames[key]) return nicknames[key];
+  if (!light) return "";
+  const key = deviceKey(light);
+  if (nicknames?.[key]) return nicknames[key];
   return light.name || light.device || key;
 }
 
@@ -193,7 +194,7 @@ function autoPlaceDevices(allLights, boundary, mode) {
     const usable = len - 2 * pad;
     const spacing = n > 1 ? usable / (n - 1) : 0;
     allLights.forEach((light, i) => {
-      const key = light.type === "hue" ? `hue:${light.id}` : `govee:${goveeSlug(light)}`;
+      const key = deviceKey(light);
       devices[key] = { x: Math.round(pad + i * spacing), y: 0 };
     });
   } else {
@@ -223,7 +224,7 @@ function autoPlaceDevices(allLights, boundary, mode) {
     }
     // Assign devices to shuffled candidate positions
     allLights.forEach((light, i) => {
-      const key = light.type === "hue" ? `hue:${light.id}` : `govee:${goveeSlug(light)}`;
+      const key = deviceKey(light);
       const pos = candidates[i % candidates.length];
       devices[key] = { x: pos.x, y: pos.y };
     });
@@ -299,7 +300,7 @@ function wrapText(text, maxCharsPerLine) {
   return lines;
 }
 
-function DeviceNode({ deviceKey, pos, gridSize, light, nicknames, colorOverride, liveSegmentColors, isEdit, isSelected, onSelect, onDragEnd, segmentInfo, segments, onToggleSegments, compact, legendNum, dotColor, isLinear }) {
+function DeviceNode({ deviceKey, pos, gridSize, light, nicknames, colorOverride, liveSegmentColors, isEdit, isSelected, onSelect, onDragEnd, segmentInfo, segments, onToggleSegments, compact, legendNum, dotColor, isLinear, dotScale = 1 }) {
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState(null);
   const dragPosRef = useRef(null);
@@ -410,9 +411,10 @@ function DeviceNode({ deviceKey, pos, gridSize, light, nicknames, colorOverride,
   if (compact) {
     // Size the dot as a fraction of a grid cell so it renders at a constant,
     // readable on-screen size once the full-window editor scales cells up.
-    const cdotR = gridSize * 0.36;
-    const numFont = gridSize * 0.36;
-    const badgeR = gridSize * 0.2;
+    // dotScale < 1 when the light shares its spot with others (v3.77.0).
+    const cdotR = gridSize * 0.36 * dotScale;
+    const numFont = gridSize * 0.36 * dotScale;
+    const badgeR = gridSize * 0.2 * dotScale;
     // Identification color (distinct per legend entry), not the light's real
     // color — many lights share a color, which is useless for telling them apart.
     const fill = dotColor || color;
@@ -816,7 +818,7 @@ function SegmentNode({ deviceKey, segIndex, pos, gridSize, light, nicknames, pac
   );
 }
 
-function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGovee, favorites, onFavoritesChange, nicknames, onNicknameChange, segmentInfo, segmentState, roomLayouts, onLayoutChange, appliedColors, fixtures, onFixtureUpsert, onFixtureDelete }) {
+function RoomMap({ roomName, hueLights, goveeDevices, aidotLights = [], onControlHue, onControlGovee, favorites, onFavoritesChange, nicknames, onNicknameChange, segmentInfo, segmentState, roomLayouts, onLayoutChange, appliedColors, fixtures, onFixtureUpsert, onFixtureDelete }) {
   const isMobile = useIsMobile();
   const [layout, setLayout] = useState(null);
   const [isEdit, setIsEdit] = useState(false);
@@ -873,11 +875,14 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
   const allLights = [
     ...hueLights.map(l => ({ ...l, _controlFn: onControlHue })),
     ...goveeDevices.map(d => ({ ...d, _controlFn: onControlGovee })),
+    // AiDot lights (v3.77.0) are placed like any light; they carry their own
+    // _controlFn and capabilities from RoomSection. No segments.
+    ...aidotLights,
   ];
 
   const lightMap = {};
   allLights.forEach(l => {
-    const key = l.type === "hue" ? `hue:${l.id}` : `govee:${goveeSlug(l)}`;
+    const key = deviceKey(l);
     lightMap[key] = l;
   });
 
@@ -1077,7 +1082,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
   const captureCurrentState = () => {
     const snapshot = {};
     allLights.forEach(light => {
-      const key = light.type === "hue" ? `hue:${light.id}` : `govee:${goveeSlug(light)}`;
+      const key = deviceKey(light);
       snapshot[key] = {
         on: light.state?.on || false,
         brightness: light.state?.brightness || 0,
@@ -1230,7 +1235,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
 
   // Placed & unplaced device keys
   const placedKeys = new Set(Object.keys(devices));
-  const allKeys = allLights.map(l => l.type === "hue" ? `hue:${l.id}` : `govee:${goveeSlug(l)}`);
+  const allKeys = allLights.map(l => deviceKey(l));
   const unplacedKeys = allKeys.filter(k => !placedKeys.has(k));
 
   // Handle grid click (for placing devices)
@@ -1468,6 +1473,38 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
   legend.forEach(e => { e.num = legendNumByKey[e.key]; e.color = legendColorByKey[e.key]; });
   // Legend rows read in numbered order (and stay put too, since numbers are frozen).
   legend.sort((a, b) => (a.num || 0) - (b.num || 0));
+
+  // ─── Lights sharing one spot: a vertical stack (v3.77.0) ──────────────
+  // The map is a floor plan, but some lights stand one above the other (the
+  // Living Room's Stick Light directly over the Mumford Light). Their honest
+  // position is the SAME spot, so the map allows it: drop one light onto
+  // another and they stack. A stack draws as smaller dots one above the other in
+  // a capsule, so neither hides the other, and the legend says who shares it.
+  // For scenes a shared spot is simply distance 0: the two are neighbors, and
+  // if they're also a fixture, mates are kept to different colors as usual.
+  const stackAt = {};   // "x,y" → keys at that spot
+  Object.entries(devices).forEach(([key, pos]) => {
+    if (!lightMap[key] || segments[key]?.expanded) return;
+    const cell = `${pos.x},${isLinear ? 0 : pos.y}`;
+    (stackAt[cell] ||= []).push(key);
+  });
+  const STACK_STEP = 0.62;   // cells between stacked dots
+  const STACK_SCALE = 0.8;   // stacked dots shrink so they don't touch
+  const stackSlot = {};      // key → { i, n, keys }
+  Object.values(stackAt).forEach(keys => {
+    if (keys.length < 2) return;
+    keys.sort((a, b) => (legendNumByKey[a] || 0) - (legendNumByKey[b] || 0));
+    keys.forEach((k, i) => { stackSlot[k] = { i, n: keys.length, keys }; });
+  });
+  const stackOffset = (key) => {
+    const s = stackSlot[key];
+    return s ? (s.i - (s.n - 1) / 2) * STACK_STEP : 0;
+  };
+  legend.forEach(e => {
+    const s = stackSlot[e.key];
+    if (s) e.stackedWith = s.keys.filter(k => k !== e.key)
+      .map(k => legendNumByKey[k]).filter(Boolean);
+  });
 
   const body = (
     <div style={{ marginBottom: 16, ...(fullScreen ? { marginBottom: 0 } : {}) }}>
@@ -1727,9 +1764,12 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
               const points = (segData?.expanded && segData.positions)
                 ? Object.values(segData.positions).map(sp => ({ x: sp.x, y: sp.y }))
                 : [devices[m]];
+              // A stacked member sits above/below its spot (v3.77.0); the outline
+              // must cover where it's drawn, or the name lands on the top dot.
+              const dy = (segData?.expanded && segData.positions) ? 0 : stackOffset(m);
               points.forEach(p => {
                 const px = isLinear ? p.x : p.x + 0.5;
-                const py = isLinear ? 1.5 : p.y + 0.5;
+                const py = (isLinear ? 1.5 : p.y + 0.5) + dy;
                 if (px < minX) minX = px; if (px > maxX) maxX = px;
                 if (py < minY) minY = py; if (py > maxY) maxY = py;
               });
@@ -1755,11 +1795,29 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
             );
           })}
 
+          {/* Stacks (v3.77.0): a capsule behind lights that share one spot,
+              so a stack reads as one place with lights above each other. */}
+          {Object.entries(stackAt).filter(([, keys]) => keys.length > 1).map(([cell, keys]) => {
+            const [sx, sy] = cell.split(",").map(Number);
+            const cx = (isLinear ? sx : sx + 0.5) * gridSize;
+            const cy = (isLinear ? 1.5 : sy + 0.5) * gridSize;
+            const w = gridSize * 0.36 * STACK_SCALE * 2 + gridSize * 0.22;
+            const h = (keys.length - 1) * STACK_STEP * gridSize + w;
+            return (
+              <g key={`stack-${cell}`} style={{ pointerEvents: "none" }}>
+                <rect x={cx - w / 2} y={cy - h / 2} width={w} height={h} rx={w / 2}
+                  fill="rgba(148,163,184,0.10)" stroke="rgba(148,163,184,0.55)"
+                  strokeWidth={1.2} strokeDasharray="4,3" />
+              </g>
+            );
+          })}
+
           {/* Device nodes */}
           {Object.entries(devices).map(([key, pos]) => {
             const light = lightMap[key];
             if (!light) return null;
-            const displayPos = isLinear ? { x: pos.x, y: 1.5 } : { x: pos.x + 0.5, y: pos.y + 0.5 };
+            const dy = stackOffset(key);   // a stacked light sits above/below its mates
+            const displayPos = isLinear ? { x: pos.x, y: 1.5 + dy } : { x: pos.x + 0.5, y: pos.y + 0.5 + dy };
             const segData = segments[key];
             if (segData?.expanded) {
               // Render segment nodes instead
@@ -1805,6 +1863,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
                 compact isLinear={isLinear}
                 legendNum={legendNumByKey[key]}
                 dotColor={legendColorByKey[key]}
+                dotScale={stackSlot[key] ? STACK_SCALE : 1}
               />
             );
           })}
@@ -1851,7 +1910,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
               }}>
                 <span style={{ fontSize: 9, fontWeight: 800, color: "#fff", textShadow: "0 0 2px rgba(0,0,0,0.85)" }}>{e.num}</span>
               </span>
-              <span style={{ whiteSpace: "nowrap" }}>{e.label}</span>
+              <span style={{ whiteSpace: "nowrap" }}>{e.label}{e.stackedWith?.length ? <span style={{ color: "#94a3b8", fontWeight: 400 }}> · stacked with {e.stackedWith.join(", ")}</span> : null}</span>
             </div>
           ))}
         </div>
@@ -2201,7 +2260,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, onControlHue, onControlGov
                 <span style={{ width: 20, height: 20, borderRadius: "50%", background: "#334155", border: "1px solid #475569", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                   <span style={{ fontSize: 10, fontWeight: 800, color: "#cbd5e1" }}>{e.num}</span>
                 </span>
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.label}</span>
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.label}{e.stackedWith?.length ? <span style={{ color: "#94a3b8", fontWeight: 400 }}> · stacked with {e.stackedWith.join(", ")}</span> : null}</span>
               </div>
             ))}
           </div>

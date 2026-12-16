@@ -2436,6 +2436,7 @@ function App() {
                   kasaLights={[...kasaDevices.filter(k => (rooms[roomName]?.kasa_devices || []).includes(k.slug)),
                                ...aidotDevices.filter(k => (rooms[roomName]?.aidot_devices || []).includes(k.slug))]}
                   onControlKasa={controlKasa}
+                  onControlAidot={controlAidot}
                   renderKasaCard={renderLightCard}
                 />
               );
