@@ -528,6 +528,15 @@ Assigns colors/temperatures across a room's devices and applies them.
     Savanna and Zen (one color on a bulb) were dropped, and the minimum became 2
     colors. `tools/build-palette-library.py` now refuses a look-alike pair, so one
     can't come back. Changing `LED_SAME_XY` means re-running that generator.
+  - **Shades of one color only where that color IS the theme (v3.78.1, Dan's
+    rule).** Hanukkah keeps its blues, Valentine's its reds and pinks, St. Patrick's
+    its greens, and the one-color palettes (Pine, Frostbite, Romantic, The Matrix,
+    the Autumn / Warm / Earth ones) keep their steps. Everywhere else a second shade
+    wastes a light even when `ledSame` doesn't merge it: Christmas lost its dark
+    green, Fourth of July its light red and light blue, Day of the Dead its yellow
+    (its orange is the marigold), Mardi Gras its extra purples. 46 palettes were
+    trimmed or had a near-twin swapped for a different color. Thanksgiving (six
+    oranges and golds) and Snowberry were left: Dan picked both off the lights.
 - **A palette can be listed in a second category: `also` (v3.58.3).** Each holiday
   palette keeps `category: "Holidays"` and is ALSO offered in its season — Halloween,
   Day of the Dead and Diwali under Autumn; Christmas, Hanukkah, New Year, Lunar New

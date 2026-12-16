@@ -164,12 +164,16 @@ def verify(palettes: list):
     # autumn palette that pass cut to 3 rather than drop. The look-alike pass
     # (v3.61.0) took Watermelon's dark green, Spiced Cider's dark orange and
     # Halloween's dark purple; Savanna and Zen went entirely (one color on a bulb).
+    # The shades pass (v3.78.1) took Watermelon's deep red, Christmas's dark green
+    # and Fourth of July's light red and light blue: several shades of one color
+    # belong only where that color IS the theme (Hanukkah, Valentine's, St. Patrick's).
     by_name = {p["name"]: p for p in palettes}
     for gone in ("Savanna", "Zen"):
         if gone in by_name:
             fail(f"spot-check: {gone!r} is back — it is one color on a bulb")
-    for name, want_len in (("Watermelon", 4), ("Rainbow", 8), ("Spiced Cider", 2),
-                           ("Halloween", 3)):
+    for name, want_len in (("Watermelon", 3), ("Rainbow", 8), ("Spiced Cider", 2),
+                           ("Halloween", 3), ("Christmas", 4), ("Fourth of July", 3),
+                           ("Hanukkah", 4)):
         got = by_name.get(name)
         if not got:
             fail(f"spot-check: {name!r} is missing")

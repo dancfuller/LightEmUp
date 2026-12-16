@@ -11,7 +11,9 @@ colors to avoid). Don't research the codebase for it; everything needed is here.
 ## 1. Pick the colors (no tool calls)
 - 4-6 colors unless told otherwise. Vivid and clearly different from each other:
   two colors a bulb shows alike are merged by the dealer (`led_distinct`), so a
-  "dark red + red" pair is wasted.
+  "dark red + red" pair is wasted. Several shades of ONE color only when that
+  color is the theme (Hanukkah blues, Valentine's reds/pinks, St. Patrick's
+  greens); otherwise one of each (Christmas = one green, Fourth of July = one blue).
 - A light can't show brown, beige, gray or black. A warm white is RGB like
   `#FFC48C`; a cool white is anything bluish-white (avoid when told "no cool whites").
 - Honor every stated rule (e.g. "no blues" also rules out cyan, teal, lavender).
