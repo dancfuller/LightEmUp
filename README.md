@@ -21,7 +21,7 @@ A self-hosted control hub for the smart lights in a house: **Philips Hue**, **Go
 - **"Leave it when someone else changes it"**: per room, don't undo a change made from Alexa, Google Home or the Hue app.
 
 ### Scenes and colors
-- **Scenes panel** per room: **Palette** (146 curated palettes in 16 categories, holidays also listed in their season), **Gradient**, **Tonal**, **Beacon**, **My Colors**, **Teams**, **NCAA** and **Flags**, previewed on the map before applying.
+- **Scenes panel** per room: **Palette** (147 curated palettes in 16 categories, holidays also listed in their season), **Gradient**, **Tonal**, **Beacon**, **My Colors**, **Teams**, **NCAA** and **Flags**, previewed on the map before applying.
 - Applying is done by the server in the background: lights fill in even if the browser is closed, with progress shown live.
 - Segmented Govee lights can be painted **per segment or as one color**, per light, with solid / shades fill per light.
 - Colors two bulbs would show alike are merged before dealing, neighbors never repeat a color, and fixtures never repeat within the housing.
@@ -130,7 +130,7 @@ backend/
   scenes.py            # Lightning storm engine
   lightshow.py         # Light show pattern math (pure: positions + colors + step)
   palettes.py          # Palette library loader + random pick for schedules
-  palette_library.json # SOURCE OF TRUTH for the 146 palettes (browser copy is generated)
+  palette_library.json # SOURCE OF TRUTH for the 147 palettes (browser copy is generated)
   presets.py           # Team / college / flag colors for the server, parsed from the JS data
   ask.py               # Ask: prompt, action list, loop, daily cap (Claude Haiku)
   kasa.py              # Kasa local protocol (TCP/UDP 9999)

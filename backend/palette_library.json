@@ -1052,6 +1052,25 @@
    ]
   },
   {
+   "name": "Christmas Traditional",
+   "category": "Holidays",
+   "also": [
+    "Winter"
+   ],
+   "colors": [
+    [
+     255,
+     0,
+     0
+    ],
+    [
+     0,
+     255,
+     0
+    ]
+   ]
+  },
+  {
    "name": "Hanukkah",
    "category": "Holidays",
    "also": [

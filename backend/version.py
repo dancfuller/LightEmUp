@@ -13,7 +13,7 @@ deployed Pi's actual build is easy to confirm from the browser.
 import subprocess
 from pathlib import Path
 
-__version__ = "3.78.1"
+__version__ = "3.78.2"
 
 
 def _git(args: list[str]) -> str:
