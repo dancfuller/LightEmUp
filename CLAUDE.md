@@ -261,7 +261,7 @@ backend/
       backup-restore.js   # BackupRestoreCard — Settings export/import of every setting
                           # (downloads to the browser; import previews then replaces)
       app.js              # App component — state, routing, SSE client, API orchestration
-    sounds/farts/       # 20 MP3 files for "funny mode" thunder replacement
+    sounds/farts/       # 15 MP3 files (each under 3s of audible sound) for "funny mode" thunder replacement
 deploy/
   update.sh            # Pull → pip → reinstall unit if changed → restart → verify.
                        # Aborts BEFORE pulling if it can't sudo (no TTY), so a deploy
