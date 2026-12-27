@@ -1662,7 +1662,11 @@ NOT in `hueLights` / `goveeDevices`: half the frontend assumes "not Hue means Go
   the name, power, "On/Off only · Kasa HS103 · follows the room's power". Rendered in
   its room's grid (RoomSection's `kasaLights` / `onControlKasa`) and on All Lights,
   mixed into the alphabetical order, for switches that are in a room.
-- RoomSection's `anyOn` counts them; `controlRoom`, `roomWhite` and `controlAll` update
+- RoomSection's `anyOn` does NOT count them (v3.79.1), unless the room has nothing but
+  switches. The Christmas Tree's own schedule made a dark Living Room read On, and one
+  tap turned the tree off instead of the lights on. A switch on by itself is named in
+  the header under the light count ("Christmas Tree on"). AiDot lights still count.
+  Turning the room off still includes the switch. `controlRoom`, `roomWhite` and `controlAll` update
   them optimistically by the backend's rule (on / color / white → on, off → off, a level
   → unchanged; All off only touches switches in a room).
 - **Settings → Kasa Switches** (under Govee Devices) lists every switch with a Room

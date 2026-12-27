@@ -342,10 +342,23 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
     ...hueLights.map(l => ({ ...l, _controlFn: onControlHue })),
     ...goveeDevices.map(d => ({ ...d, _controlFn: onControlGovee })),
   ], nicknames);
-  // Kasa switches (v3.72.0) count toward "is the room on": they follow its power.
+  // "Is the room on" is about its LIGHTS (v3.79.1). A Kasa switch used to count, so
+  // the Christmas Tree on its own schedule made a dark room read On, and the tap
+  // meant to light the room turned the tree off instead. A switch that is on by
+  // itself is named beside the light count. A room with nothing but switches still
+  // goes by them, or its toggle could never turn it off.
   // kasaLights also carries the room's AiDot lights (v3.76.0): both are lights
   // outside the Hue/Govee code paths, rendered through renderKasaCard.
-  const anyOn = allLights.some(l => l.state?.on) || kasaLights.some(k => k.state?.on);
+  const roomSwitches = kasaLights.filter(k => k.type === "kasa");
+  const realLights = [...allLights, ...kasaLights.filter(k => k.type !== "kasa")];
+  const anyOn = (realLights.length ? realLights : roomSwitches).some(l => l.state?.on);
+  const switchesOnAlone = anyOn ? [] : roomSwitches.filter(k => k.state?.on);
+  const switchNote = switchesOnAlone.length > 2
+    ? `${switchesOnAlone.length} switches on`
+    : switchesOnAlone.map(k => {
+        const d = getDeviceDisplayName(k, nicknames);
+        return `${d.nickname || d.friendlyName} on`;
+      }).join(" · ");
   // The room's AiDot lights as SCENE lights (v3.77.0): the Scenes panel and the
   // room map treat them like any other light, so they need the capabilities a
   // Hue or Govee light carries. On the map always; in a scene only with a key.
@@ -781,6 +794,11 @@ function RoomSection({ name, hueLights, goveeDevices, onControlHue, onControlGov
             <span style={{ fontSize: 12, color: "#64748b", whiteSpace: "nowrap" }}>
               {allLights.length} {allLights.length === 1 ? "light" : "lights"}
               {totalSegments > 0 && <> &middot; {totalSegments} segments</>}
+              {switchNote && (
+                <span style={{ display: "block", color: "#fbbf24", fontSize: 11, fontWeight: 600, marginTop: 1 }}>
+                  {switchNote}
+                </span>
+              )}
             </span>
           </div>
 
