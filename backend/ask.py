@@ -52,7 +52,32 @@ DAILY_CAP = 200
 PRICE = {"in": 0.10, "out": 0.50, "cache_write": 0.125, "cache_read": 0.01}
 
 HOUSE = "house"
-HOUSE_WIDE_TOOLS = {"set_power", "set_white", "set_color", "set_brightness", "apply_palette"}
+HOUSE_WIDE_TOOLS = {"set_power", "set_white", "set_color", "set_brightness", "apply_palette",
+                    "change_one_color"}
+
+# The colors a person names, by hue. "The green ones" is matched here, in code, so
+# the hub decides which lights and segments are green, not the model.
+COLOR_FAMILIES = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "white"]
+_FAMILY_FROM_HUE = ((345, "red"), (295, "pink"), (255, "purple"), (195, "blue"), (160, "teal"),
+                    (70, "green"), (45, "yellow"), (14, "orange"), (0, "red"))
+
+
+def color_family(rgb) -> Optional[str]:
+    """Which of COLOR_FAMILIES an RGB is; None for black."""
+    r, g, b = (int(c) for c in rgb)
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx == 0:
+        return None
+    sat, d = (mx - mn) / mx, mx - mn
+    if sat < 0.15:
+        return "white"
+    hue = ((60 * (g - b) / d) % 360 if mx == r else
+           60 * (b - r) / d + 120 if mx == g else 60 * (r - g) / d + 240)
+    if sat < 0.62 and 15 <= hue <= 55:
+        return "white"                     # a warm white: FFD688, FFB464
+    if sat < 0.6 and (hue >= 345 or hue < 15):
+        return "pink"                      # a pale red
+    return next(name for start, name in _FAMILY_FROM_HUE if hue >= start)
 
 
 class AskError(Exception):
@@ -125,6 +150,21 @@ def build_tools(mode_keys: list) -> list:
                                          "rooms); every other light keeps what it shows."},
                "brightness": _KEEP_LEVEL, "only_off": {"type": "boolean", "description": "Change only the lights that are OFF now; every light already on is left exactly as it is."}, "confirmed": _CONFIRMED},
               ["targets"]),
+        _tool("change_one_color", "Change ONE color of the look a room is showing (its "
+              "brightness, or to a different color) and leave every other color as it is. "
+              "The hub finds every light showing that color, and every segment of the "
+              "segmented lights.",
+              {"targets": _TARGETS,
+               "color": {"type": "string", "enum": COLOR_FAMILIES,
+                         "description": "The color to change, as it shows now."},
+               "brightness": {**_BRIGHTNESS, "description": "Percent for that color. Omit to "
+                              "keep its level."},
+               "new_color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$",
+                             "description": "Replace it with this color. Omit to keep the color."},
+               "lights": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                          "description": "Only these lights (exact names). Omit for all."},
+               "confirmed": _CONFIRMED},
+              ["targets", "color"]),
         _tool("start_light_show", "Start a light show in a room, or switch the mode of one "
               "that's already running. Handles a room that's off by itself.",
               {"room": {"type": "string"},
@@ -236,6 +276,10 @@ sounds close.
 different fall scene"): apply_palette with lights. A segmented light shows the \
 palette along its segments; the rest of the room stays as it is. "A different \
 <season> scene" = that category; it never repeats the palette already showing.
+- ONE color of the look showing ("the green at 20% but leave the red", "turn the blue \
+ones purple", "dim the orange segments"): ONE change_one_color. It covers every light \
+showing that color AND the matching segments of segmented lights, so never do it light \
+by light with control_light, and never say segmented lights can't be adjusted by color.
 - "Release" / "include everything again": release_exclusions.
 - A lightning storm / thunderstorm: start_storm; "stop the storm": stop_storm.
 
@@ -306,8 +350,8 @@ the lamp?"): answer from the state; don't call tools. Only a question is answere
 this way; a request to change something never is. Be honest about what it is: \
 Hue lights are read from the bridge, so they are what's on now. Govee lights say \
 "last sent" — that's what LightEmUp last told them, and the Govee app or Google could \
-have changed them since, so say "was last set to". Segmented lights' colors aren't \
-reported; say you can't see them. Never invent a state.
+have changed them since, so say "was last set to". Segmented lights list the colors \
+last sent to their segments; if they say "aren't known", say you can't see them. Never invent a state.
 
 Things you can't do (repeating schedules, settings, anything that isn't these \
 lights): say so in a sentence.

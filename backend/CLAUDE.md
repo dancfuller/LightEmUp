@@ -2744,7 +2744,7 @@ lives in the helpers above `_apply_room_white`; every path asks them:
 ## Ask — natural-language control (v3.60.0)
 "Make the living room spooky but leave the hexa alone." `POST /api/ask {text}` sends
 the words to **Claude Haiku 5.5** (`ask.MODEL`; 4.5 until v3.62.1 — see "Haiku 5.5"
-below), which may only call the ten actions
+below), which may only call the actions
 in `ask.build_tools`; the Pi runs them and returns one sentence. The input is a plain
 text box: the phone keyboard's own mic does the speech-to-text, which needs no HTTPS
 and no permission prompt.
@@ -2787,6 +2787,27 @@ the light-show rules for free, and it can't do anything the app can't.
   `ASK_WARM_WHITES` at 100% and the show starts when that apply completes
   (`SceneApplyRequest.animate`). Those four whites are bulb-true RGB for
   2200/2500/2700/3000K, the same method as the palette pass.
+- **One color of a look: `change_one_color` (v3.79.0).** 2026-12-26: "the green at 20%
+  but the red at the current brightness" got the Hue lights done one by one and "the
+  segmented Hex, Globe and Rope lights can't be adjusted per color". They can; Ask had
+  no action for it and its state said their colors weren't reported.
+  `_ask_change_one_color` finds every lit light AND every segment showing a color and
+  changes its level and/or color, leaving the rest.
+  - **A segment's level rides in its COLOR** (`_seg_color`: hue x share^(1/2.2), like
+    `_scale_colors`), re-sent to just those segments, one cloud call per color per light,
+    as a scoped apply. Nothing extra is stored: `_seg_level` reads the level back from
+    the color's peak. **`_SEG_DIM_GAMMA` wasn't measured**: lower it if a dimmed segment
+    looks brighter than the Hue lights at the same percent. Govee's `segmentedBrightness`
+    is deliberately not used: whether it outlives the next scene is unknown.
+  - Above the light's own level, the light goes up and the other segments come down in
+    color by as much.
+  - **"Green" is decided in code** (`ask.color_family`), not by the model. A Hue light's
+    color comes from the room's look first (`_ask_hue_rgb`): the bridge's xy for a pure
+    red converts back to orange, which is what Ask used to call it.
+  - It edits the room's record (payload, expected Hue state, fingerprint), so "Now
+    showing" doesn't report a change by something else and "Set here" keeps it. Undo has
+    the record from before.
+  - It waits for a look still filling in, and refuses while a light show or storm runs.
 - **A palette on chosen lights (v3.60.2).** `apply_palette` takes `lights`: the
   room's palette plan is built as usual, filtered to those lights (the complement
   goes through `_filter_plan_excluded`), and run as a SCOPED apply via
@@ -2814,7 +2835,7 @@ the light-show rules for free, and it can't do anything the app can't.
   model with a live eval (below):
   - **Relative changes** ("a bit brighter", "warmer") start from the state, which now
     carries each room's level (average of its lit Hue lights) and each light's color /
-    white and level. Govee lights read "last sent", segmented ones "not reported", so
+    white and level. Govee lights read "last sent", segmented ones list the colors last sent to their segments (v3.79.0), so
     an answer about them can't pretend to know.
   - **House moods** are fixed in the prompt (the household's own definitions): movie
     2700K 10%, reading 4000K 100%, bedtime 2200K 20%, nightlight 2200K 5%, relax 2700K

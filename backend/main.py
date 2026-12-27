@@ -11699,6 +11699,239 @@ def rgb_to_hex_str(rgb) -> str:
     return "#%02X%02X%02X" % tuple(int(v) for v in rgb)
 
 
+# ── One color of a look (v3.79.0) ────────────────────────────────────────────
+# "The green at 20%, the red as it is." Ask could only set a segmented light's
+# one level, so it did the Hue lights and said the Hex, Globe and Rope lights
+# couldn't be adjusted by color. They can: a segment's level rides in its COLOR
+# (color x share^(1/gamma), the curve _scale_colors uses), re-sent to just those
+# segments, one cloud call per color. Nothing extra is stored: a segment's level
+# is read back from its color's peak, the way a Hue light's level ignores how
+# dark the color it was given is.
+_SEG_DIM_GAMMA = 2.2
+
+
+def _seg_level(rgb, device_level: int) -> int:
+    """What a segment showing `rgb` on a light at `device_level` amounts to, 0-100."""
+    return round((max(rgb) / 255) ** _SEG_DIM_GAMMA * device_level)
+
+
+def _seg_color(rgb, level: float, device_level: int) -> tuple:
+    """`rgb`'s hue at `level` percent, as the color to send a light at `device_level`."""
+    peak = max(rgb) or 1
+    f = min(1.0, max(0.0, level / max(1, device_level))) ** (1 / _SEG_DIM_GAMMA)
+    return tuple(round(c * 255 / peak * f) for c in rgb)
+
+
+def _ask_hue_rgb(room_name: str, light_id: str, st: dict) -> Optional[tuple]:
+    """The color a Hue light is showing, as the RGB it was GIVEN where that's known.
+    The bridge reports a pure red as an xy that converts back to orange, so the
+    light's own entry in the room's look, then the look's nearest color, come
+    before converting. None when it's showing a white."""
+    xy = st.get("xy")
+    if st.get("color_mode") == "ct" or not xy:
+        return None
+    rec = (config.get("room_last_applied", {}) or {}).get(room_name) or {}
+    dist = lambda a, b: ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+    want = ((rec.get("expect_hue") or {}).get(str(light_id)) or {}).get("xy")
+    mine = next((h for h in (rec.get("payload") or {}).get("hue") or []
+                 if str(h.get("light_id")) == str(light_id) and h.get("r") is not None), None)
+    if mine and want and dist(xy, want) < 0.03:
+        return (mine["r"], mine["g"], mine["b"])
+    near = min(((dist(xy, _rgb_to_hue_xy(*c)[0]), tuple(c)) for c in rec.get("swatches") or []
+                if max(c) > 0), default=None)
+    if near and near[0] < 0.05:
+        return near[1]
+    c = _hue_xy_to_rgb(xy, 254)
+    return (c["r"], c["g"], c["b"]) if c else None
+
+
+async def _ask_wait_for_apply(room_name: str):
+    """A look still filling in would paint over a change made now, and its segment
+    colors aren't all known yet, so let it finish (up to a minute)."""
+    mine = {room_name} | _room_light_keys(room_name)
+    for _ in range(60):
+        if not any(t and not t.done() and (s in mine or s.startswith(f"{room_name}|"))
+                   for s, t in list(_scene_tasks.items())):
+            return
+        await asyncio.sleep(1)
+    raise ask.AskError(f"{room_name} is still filling in its last look; try again in a moment.")
+
+
+async def _ask_change_one_color(targets: list, color: str, brightness: Optional[int] = None,
+                                new_color: Optional[str] = None,
+                                lights: Optional[list] = None) -> str:
+    """Every light, and every segment, showing `color` in these rooms gets a new
+    level and/or color; everything else keeps what it shows."""
+    rooms = _ask_targets(targets)
+    if color not in ask.COLOR_FAMILIES:
+        raise ask.AskError(f"color must be one of {', '.join(ask.COLOR_FAMILIES)}.")
+    if brightness is None and not new_color:
+        raise ask.AskError("Give brightness, new_color, or both.")
+    b = None if brightness is None else max(1, min(100, int(brightness)))
+    to = None
+    if new_color:
+        h = str(new_color).strip().lstrip("#")
+        if not re.fullmatch(r"[0-9A-Fa-f]{6}", h) or not int(h, 16):
+            raise ask.AskError(f"{new_color!r} isn't a #RRGGBB color a light can show.")
+        to = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    if lights:
+        catalog = [l for l in await _ask_lights() if l["room"] in rooms]
+        only = {_ask_pick_light(catalog, n)["key"] for n in lights}
+    for r in rooms:
+        if lightshow_running(r) or scene_manager.is_active(r):
+            what = "light show" if lightshow_running(r) else "lightning storm"
+            raise ask.AskError(f"A {what} is running in {r} and moves the colors itself. "
+                               "Ask whether to stop it first.")
+        await _ask_wait_for_apply(r)
+
+    states = await _hue_states_by_id()
+    dev = config.get("device_state", {}) or {}
+    done, failed, seen = [], [], set()
+    for r in rooms:
+        skip = _room_excluded(r)
+        segmented = {d["key"]: d for d in _lightshow_segmented_devices(r)}
+        rec = (config.get("room_last_applied", {}) or {}).get(r) or {}
+        payload = rec.get("payload") if rec.get("kind") == "scene" else None
+        payload = payload or {}
+        cloud, razer = [], []
+        for l in [x for x in await _ask_lights() if x["room"] == r]:
+            key = l["key"]
+            if l["kind"] == "kasa" or key in skip or (lights and key not in only) \
+                    or not _ask_light_is_on(l):
+                continue
+            seg = segmented.get(key)
+            colors = ((segment_state.get(seg["ip"]) or {}).get("colors") or {}) if seg else {}
+            if colors:
+                level = int(_cal_level(key) or 100)
+                fams = {i: ask.color_family(c) for i, c in colors.items()}
+                seen.update(f for f in fams.values() if f)
+                hit = [i for i in sorted(colors) if fams[i] == color]
+                if not hit:
+                    continue
+                # Brighter than the light's own level: the light goes up, and the
+                # segments that aren't changing come down by as much in color.
+                top = max(level, b or 0)
+                new = {}
+                for i, c in colors.items():
+                    lv = (max(c) / 255) ** _SEG_DIM_GAMMA * level
+                    if i in hit:
+                        new[i] = _seg_color(to or c, b if b is not None else lv, top)
+                    else:
+                        new[i] = tuple(c) if top == level else _seg_color(c, lv, top)
+                if top != level:
+                    await govee_lan_brightness(seg["ip"], top)
+                    segment_state.set_brightness(seg["ip"], top)
+                groups = lambda idx: [
+                    SceneCloudGroup(segments=[i for i in idx if new[i] == c], r=c[0], g=c[1], b=c[2])
+                    for c in dict.fromkeys(new[i] for i in idx)]
+                changed = [i for i in sorted(new) if tuple(colors[i]) != new[i]]
+                if seg["protocol"] == "razer":
+                    razer.append(SceneRazer(
+                        ip=seg["ip"], mac=seg["mac"], sku=seg["sku"], brightness=top, label=seg["label"],
+                        colors=[list(new.get(i, (0, 0, 0))) for i in range(seg["count"])]))
+                    for p in payload.get("razer") or []:
+                        if p.get("ip") == seg["ip"]:
+                            p.update(colors=razer[-1].colors, brightness=top)
+                elif changed:
+                    cloud.append(SceneCloudDevice(
+                        ip=seg["ip"], sku=seg["sku"], device_mac=seg["mac"], label=seg["label"],
+                        unit="panel" if seg["sku"] == "H6061" else "segment", groups=groups(changed)))
+                for p in payload.get("cloud") or []:
+                    if gv_slug(p.get("device_mac")) == seg["slug"]:
+                        p["groups"] = [g.model_dump(exclude_none=True) for g in groups(sorted(new))]
+                for p in payload.get("base_seeds") or []:
+                    if gv_slug(p.get("mac")) == seg["slug"]:
+                        p["brightness"] = top
+                done.append(f"{l['name']} ({len(hit)} of {len(colors)} segments)")
+                continue
+
+            # One color for the whole light.
+            if l["kind"] == "hue":
+                st = states.get(l["light_id"]) or {}
+                if not st.get("reachable", True):
+                    continue
+                rgb, now = _ask_hue_rgb(r, l["light_id"], st), round(int(st.get("brightness") or 254) * 100 / 254)
+                fam = ask.color_family(rgb) if rgb else "white"
+            elif l["kind"] == "aidot":
+                st = _aidot_state.get(l["slug"]) or {}
+                c = st.get("color")
+                rgb, now = (c["r"], c["g"], c["b"]) if c else None, int(st.get("brightness") or 100)
+                fam = ask.color_family(rgb) if rgb else "white"
+            else:
+                d = dev.get(key) or {}
+                rgb = (d["r"], d["g"], d["b"]) if d.get("r") is not None else None
+                now = int(d.get("brightness") or 100)
+                fam = ask.color_family(rgb) if rgb else ("white" if d.get("color_temp_kelvin") else None)
+            if fam:
+                seen.add(fam)
+            if fam != color:
+                continue
+            lv = b if b is not None else now
+            c = dict(zip(("red", "green", "blue"), to)) if to else {}
+            # The level always goes along: a color sent alone takes its level from
+            # the color, and a blue would drop to 7%.
+            try:
+                if l["kind"] == "hue":
+                    res = await control_hue_light(HueLightStateRequest(
+                        light_id=l["light_id"], on=True, brightness=max(1, round(lv * 254 / 100)),
+                        r=to[0] if to else None, g=to[1] if to else None, b=to[2] if to else None))
+                    if not res.get("success"):
+                        raise ask.AskError("the bridge refused it")
+                    exp = (rec.get("expect_hue") or {}).get(l["light_id"])
+                    if payload and exp is not None:
+                        exp.update(res.get("state") or {})
+                else:
+                    await _ask_control_light(l["name"], brightness=lv, **c)
+            except Exception as e:
+                log.warning("One color: %s failed: %s", l["name"], e)
+                failed.append(l["name"])
+                continue
+            field, ident, scale = {"hue": ("hue", "light_id", 254), "aidot": ("aidot", "slug", 100),
+                                   "govee": ("govee_whole", "ip", 100)}[l["kind"]]
+            mine = l["light_id"] if l["kind"] == "hue" else l["slug"] if l["kind"] == "aidot" else l.get("ip")
+            for p in payload.get(field) or []:
+                if str(p.get(ident)) == str(mine):
+                    p["brightness"] = max(1, round(lv * scale / 100))
+                    if to:
+                        p.update(r=to[0], g=to[1], b=to[2])
+                        p.pop("color_temp", None)
+                        p.pop("color_temp_kelvin", None)
+            done.append(l["name"])
+
+        if cloud or razer:
+            await scene_room_apply(SceneApplyRequest(
+                room=r, scope=f"{r}|ask|one color", cloud=cloud, razer=razer, aidot=[],
+                label=f"The {color} ones changed", source=ASK_SOURCE, source_detail="Ask"))
+        if payload:
+            # This IS the room's look now, so "Now showing" doesn't call it someone
+            # else's change and "Set here" puts back this version. Undo has the
+            # record from before (the snapshot is a deep copy).
+            rec["swatches"] = _scene_swatches(SceneApplyRequest(**payload))[:ROOM_SWATCH_LIMIT]
+            rec["look_fp"] = _look_fingerprint(payload)
+            schedule_save()
+            publish_event("config")
+    if not done:
+        if failed:
+            raise ask.AskError(f"{', '.join(failed)} didn't take the change.")
+        raise ask.AskError(f"Nothing in {', '.join(rooms)} is showing {color}. Colors showing: "
+                           f"{', '.join(sorted(seen)) or 'none known'}.")
+    what = " ".join(x for x in (rgb_to_hex_str(to) if to else "", f"at {b}%" if b is not None else "") if x)
+    return (f"The {color} ones in {', '.join(rooms)} now {what}: {', '.join(done)}; everything else unchanged"
+            + (f". FAILED: {', '.join(failed)}" if failed else "")
+            + (" (segments take a few seconds to follow)" if any("segments)" in d for d in done) else "")
+            + _ask_excluded_note(rooms))
+
+
+def _ask_segments_line(key: str, ip) -> str:
+    """A segmented light's last-sent colors for Ask's state: "red at 100% on 4 segments"."""
+    colors = ((segment_state.get(ip) or {}).get("colors") or {}) if ip else {}
+    level, n = int(_cal_level(key) or 100), {}
+    for c in colors.values():
+        k = (ask.color_family(c) or "dark", _seg_level(c, level))
+        n[k] = n.get(k, 0) + 1
+    return ", ".join(f"{f} at {lv}% on {k} segments" for (f, lv), k in n.items())
+
+
 def _ask_excluded_note(rooms: list) -> str:
     """Appended to a room-wide look's result, so the reply can say which lights it
     skipped. An exclusion outlives the request that made it ("leave the hexa
@@ -11786,7 +12019,8 @@ def _ask_rooms_touched(name: str, args: dict) -> list:
     """Which rooms an action is about to change, for the undo snapshot. Best
     effort: a name that doesn't resolve fails in the action itself anyway."""
     try:
-        if name in ("set_power", "set_white", "set_color", "set_brightness", "apply_palette"):
+        if name in ("set_power", "set_white", "set_color", "set_brightness", "apply_palette",
+                    "change_one_color"):
             return _ask_targets(args.get("targets") or [])
         if name in ("start_light_show", "exclude_lights", "release_exclusions", "start_storm"):
             return [_ask_room(args["room"])]
@@ -12104,9 +12338,8 @@ async def _ask_context() -> dict:
             if s.get("color_mode") == "ct" and s.get("color_temp"):
                 look = f"white {round(1_000_000 / int(s['color_temp']) / 100) * 100}K"
             elif s.get("xy"):
-                c = _hue_xy_to_rgb(s["xy"], 254) or {}
-                look = rgb_to_hex_str((c.get("r", 0), c.get("g", 0), c.get("b", 0))) if isinstance(c, dict) \
-                    else rgb_to_hex_str(c)
+                c = _ask_hue_rgb(l["room"], l["light_id"], s) or (0, 0, 0)
+                look = f"{ask.color_family(c) or ''} {rgb_to_hex_str(c)}".strip()
             else:
                 look = "on"
             return f"{l['name']}: {look} at {pct}%"
@@ -12119,7 +12352,9 @@ async def _ask_context() -> dict:
                 return f"{l['name']}: off (segmented)"
             if d.get("on") is True:
                 lvl = f" at {d['brightness']}%" if d.get("brightness") is not None else ""
-                return f"{l['name']}: on{lvl} (segmented; its colors per segment aren't reported)"
+                segs = _ask_segments_line(l["key"], l.get("ip"))
+                return (f"{l['name']}: on{lvl} (segmented; "
+                        + (f"last sent {segs})" if segs else "its colors per segment aren't known)"))
             return f"{l['name']}: segmented, power not known"
         if not d:
             return f"{l['name']}: not known"
@@ -12188,7 +12423,8 @@ ASK_ENGINE = ask.AskEngine(
     actions={k: (f if k in ASK_NO_SNAPSHOT else _ask_with_snapshot(k, f)) for k, f in {
         "set_power": _ask_set_power, "set_white": _ask_set_white,
         "set_color": _ask_set_color, "set_brightness": _ask_set_brightness,
-        "apply_palette": _ask_apply_palette, "start_light_show": _ask_start_light_show,
+        "apply_palette": _ask_apply_palette, "change_one_color": _ask_change_one_color,
+        "start_light_show": _ask_start_light_show,
         "stop_light_show": _ask_stop_light_show, "exclude_lights": _ask_exclude_lights,
         "release_exclusions": _ask_release_exclusions, "control_light": _ask_control_light,
         "start_storm": _ask_start_storm, "stop_storm": _ask_stop_storm,
