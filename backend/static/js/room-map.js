@@ -300,7 +300,7 @@ function wrapText(text, maxCharsPerLine) {
   return lines;
 }
 
-function DeviceNode({ deviceKey, pos, gridSize, light, nicknames, colorOverride, liveSegmentColors, isEdit, isSelected, onSelect, onDragEnd, segmentInfo, segments, onToggleSegments, compact, legendNum, dotColor, isLinear, dotScale = 1 }) {
+function DeviceNode({ deviceKey, pos, gridSize, light, nicknames, colorOverride, liveSegmentColors, isEdit, isSelected, onSelect, onDragEnd, onGrab, segmentInfo, segments, onToggleSegments, compact, legendNum, dotColor, isLinear, dotScale = 1 }) {
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState(null);
   const dragPosRef = useRef(null);
@@ -342,6 +342,7 @@ function DeviceNode({ deviceKey, pos, gridSize, light, nicknames, colorOverride,
     didDragRef.current = false;
     setDragging(true);
     svgRef.current = e.currentTarget.closest("svg");
+    if (onGrab) onGrab(deviceKey);
   };
 
   useEffect(() => {
@@ -667,7 +668,7 @@ function fitFloorPlanLayout(layout) {
   };
 }
 
-function SegmentNode({ deviceKey, segIndex, pos, gridSize, light, nicknames, packLabel, colorOverride, isEdit, isSelected, onSelect, onDragEnd, compact, legendNum, dotColor, isLinear }) {
+function SegmentNode({ deviceKey, segIndex, pos, gridSize, light, nicknames, packLabel, colorOverride, isEdit, isSelected, onSelect, onDragEnd, onGrab, compact, legendNum, dotColor, isLinear }) {
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState(null);
   const dragPosRef = useRef(null);
@@ -699,6 +700,7 @@ function SegmentNode({ deviceKey, segIndex, pos, gridSize, light, nicknames, pac
     didDragRef.current = false;
     setDragging(true);
     svgRef.current = e.currentTarget.closest("svg");
+    if (onGrab) onGrab(deviceKey);
   };
 
   useEffect(() => {
@@ -871,6 +873,30 @@ function RoomMap({ roomName, hueLights, goveeDevices, aidotLights = [], onContro
     setDeviceColorOverrides(newDevOverrides);
     setIdentifyActive(false);
   }, [appliedColors]);
+
+  // Flash on tap (v3.80.0): touching a dot in Edit mode blinks the real light once,
+  // so you know which one you're holding. A phone fires touchstart AND an emulated
+  // mousedown for one tap, hence the per-light quiet time. On again each time the
+  // map is opened; it's for the evening someone is asleep, not a saved setting.
+  const [flashOnTap, setFlashOnTap] = useState(true);
+  const [flashNote, setFlashNote] = useState(null);
+  const lastFlashRef = useRef({});
+  const flashOnGrab = (key) => {
+    const light = lightMap[key];
+    if (!flashOnTap || !isEdit || !light) return;
+    const now = Date.now();
+    if (now - (lastFlashRef.current[key] || 0) < 1500) return;
+    lastFlashRef.current[key] = now;
+    setFlashNote(null);
+    const target = light.type === "hue" ? { light_id: String(light.id) }
+      : light.type === "aidot" ? { aidot: light.slug }
+      : { ip: light.ip, mac: light.mac };
+    api("/identify", { method: "POST", body: JSON.stringify({ ...target, quick: true }) })
+      .then(r => {
+        if (r?.success === false) setFlashNote(`${getDeviceLabel(light, nicknames)} didn't flash: ${r.reason}`);
+      })
+      .catch(e => console.warn("[RoomMap] Flash failed:", key, e));
+  };
 
   const allLights = [
     ...hueLights.map(l => ({ ...l, _controlFn: onControlHue })),
@@ -1545,6 +1571,23 @@ function RoomMap({ roomName, hueLights, goveeDevices, aidotLights = [], onContro
 
 
         {isEdit && (
+          <button onClick={() => { setFlashOnTap(!flashOnTap); setFlashNote(null); }}
+            aria-pressed={flashOnTap}
+            title="Blink the real light once when you touch its dot"
+            style={{
+              padding: "5px 14px", borderRadius: 8,
+              border: `1px solid ${flashOnTap ? "rgba(245,158,11,0.5)" : "#334155"}`,
+              background: flashOnTap ? "rgba(245,158,11,0.12)" : "transparent",
+              color: flashOnTap ? "#f59e0b" : "#94a3b8",
+              fontSize: 12, fontWeight: 600, cursor: "pointer",
+            }}
+          >Flash on tap: {flashOnTap ? "On" : "Off"}</button>
+        )}
+        {isEdit && flashNote && (
+          <span style={{ fontSize: 11, color: "#fbbf24" }}>{flashNote}</span>
+        )}
+
+        {isEdit && (
           <>
             <button onClick={() => adjustSize("w", 2)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #334155", background: "transparent", color: "#94a3b8", fontSize: 11, cursor: "pointer" }}>W+</button>
             <button onClick={() => adjustSize("w", -2)} style={{ padding: "5px 10px", borderRadius: 8, border: "1px solid #334155", background: "transparent", color: "#94a3b8", fontSize: 11, cursor: "pointer" }}>W-</button>
@@ -1834,7 +1877,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, aidotLights = [], onContro
                     isEdit={isEdit}
                     isSelected={selectedDeviceKeys.includes(key)}
                     onSelect={(dk) => handleDeviceSelect(dk, false)}
-                    onDragEnd={handleSegDragEnd}
+                    onDragEnd={handleSegDragEnd} onGrab={flashOnGrab}
                     compact isLinear={isLinear}
                     legendNum={legendNumByKey[`${key}:seg${si}`]}
                     dotColor={legendColorByKey[`${key}:seg${si}`]}
@@ -1856,7 +1899,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, aidotLights = [], onContro
                 liveSegmentColors={liveSegColors}
                 isEdit={isEdit} isSelected={selectedDeviceKeys.includes(key)}
                 onSelect={handleDeviceSelect}
-                onDragEnd={handleDragEnd}
+                onDragEnd={handleDragEnd} onGrab={flashOnGrab}
                 segmentInfo={segmentInfo}
                 segments={segData}
                 onToggleSegments={handleToggleSegments}
@@ -2089,7 +2132,7 @@ function RoomMap({ roomName, hueLights, goveeDevices, aidotLights = [], onContro
               const light = lightMap[key];
               if (!light) return null;
               return (
-                <button key={key} onClick={() => setPlacingDevice(key)}
+                <button key={key} onClick={() => { setPlacingDevice(key); flashOnGrab(key); }}
                   style={{
                     padding: "6px 12px", borderRadius: 8,
                     border: placingDevice === key ? "1px solid #6366f1" : "1px solid #334155",

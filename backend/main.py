@@ -4362,11 +4362,13 @@ class GoveeCommandRequest(BaseModel):
     defer: Optional[bool] = None   # see HueLightStateRequest.defer
 
 class FlashRequest(BaseModel):
-    """Identify a single device by flashing it. Exactly one of light_id (Hue)
-    or ip (Govee) is set."""
+    """Identify a single device by flashing it. Exactly one of light_id (Hue),
+    ip (Govee) or aidot (an AiDot slug, quick only) is set."""
     light_id: Optional[str] = None
     ip: Optional[str] = None
     mac: Optional[str] = None  # Govee identity for state read (falls back to IP)
+    aidot: Optional[str] = None
+    quick: bool = False        # one short blink: a tap on the room map (v3.80.0)
 
 class RoomConfig(BaseModel):
     name: str
@@ -4825,7 +4827,7 @@ async def _govee_status_check() -> dict:
     answering_changed = False      # a light went silent or came back: repaint badges
     for mac, info in list(_known_govee().items()):
         ip = info.get("ip")
-        if not ip:
+        if not ip or gv_key(mac) in _flashing:    # mid-blink: not its real state
             continue
         name = (config.get("nicknames", {}) or {}).get(gv_key(mac)) or info.get("name") or mac
         try:
@@ -6213,6 +6215,106 @@ async def control_govee(req: GoveeCommandRequest):
     return {"results": results}
 
 
+# ─── Flash on tap (v3.80.0) ─────────────────────────────────────────────────
+# One short blink of the light whose dot was just touched in the room map. It
+# writes no record: the light ends where it started, so "Now showing" and
+# device_state must not hear about it.
+_FLASH_BLINK_S = 0.45
+_FLASH_DIP_S = 0.8          # Govee fades between levels, so a dip needs longer
+_flashing: set = set()     # device keys mid-blink
+
+
+async def _blink_govee(ip: str, mac: Optional[str] = None) -> bool:
+    """Off and back on (or, for a light that is off, on and back off). The light
+    says which; if it doesn't answer it isn't touched, because a blink ending on
+    a guess would leave it switched. The return is read back and re-sent: these
+    are UDP commands, and a lost one would leave the light dark.
+
+    A SEGMENTED light that is on dips its level instead of switching off. After
+    an off/on the Globe and Rope reported a different color than before
+    (2026-12-27), and nothing can read their segments back to rule out damage;
+    a level change is known to leave segment colors alone."""
+    live = await govee_lan_get_state(ip)
+    if live is None:
+        live = await govee_lan_get_state(ip)
+    if live is None:
+        return False
+    was, level = bool(live.get("on")), int(live.get("brightness") or 0)
+    slug = gv_slug_for_ip(ip, mac)
+    sku = next((i.get("sku") for m, i in _known_govee().items() if gv_slug(m) == slug), None)
+    dip = was and level > 0 and gv_segment_count(slug, sku) > 1
+
+    async def put_back():
+        await (govee_lan_brightness(ip, level) if dip else govee_lan_turn(ip, was))
+
+    try:
+        if dip:      # a dim light has no room to dip, so it rises
+            await govee_lan_brightness(ip, 1 if level >= 25 else 60)
+            await asyncio.sleep(_FLASH_DIP_S)
+        else:
+            await govee_lan_turn(ip, not was)
+            await asyncio.sleep(_FLASH_BLINK_S)
+    finally:
+        await put_back()
+    for _ in range(3):
+        await asyncio.sleep(0.4)
+        after = await govee_lan_get_state(ip)
+        if after is not None and (abs((after.get("brightness") or 0) - level) <= 1 if dip
+                                  else bool(after.get("on")) == was):
+            return True
+        await put_back()
+    log.warning("Flash on tap: %s did not confirm it is back to %s", ip,
+                f"{level}%" if dip else _onoff(was))
+    return True
+
+
+async def _blink_aidot(slug: str) -> bool:
+    live = await _aidot_read(slug)
+    if live is None or live.get("on") is None:
+        return False
+    was = bool(live["on"])
+    try:
+        ok = await _aidot_send(slug, on=not was, why="flash on tap")
+        await asyncio.sleep(_FLASH_BLINK_S)
+    finally:
+        back = await _aidot_send(slug, on=was, why="flash on tap, back")
+    if not back:
+        await _aidot_send(slug, on=was, why="flash on tap, back again")
+    return ok
+
+
+async def _flash_quick(req: FlashRequest) -> dict:
+    if req.light_id:
+        key = f"hue:{req.light_id}"
+    elif req.ip:
+        key = gv_key_for_ip(req.ip, req.mac)
+    elif req.aidot:
+        key = f"aidot:{req.aidot}"
+    else:
+        raise HTTPException(400, "Provide light_id (Hue), ip (Govee) or aidot")
+    # A second tap mid-blink would read the blink as the light's own state and
+    # restore it to that. (A phone also sends a touch AND a mouse press per tap.)
+    if key in _flashing:
+        return {"success": True, "skipped": "already flashing"}
+    if scene_manager.get_active_rooms():
+        return {"success": False, "reason": "a lightning storm is running"}
+    _flashing.add(key)
+    try:
+        if req.light_id:
+            ip, username = config.get("hue_bridge_ip"), config.get("hue_username")
+            if not ip or not username:
+                raise HTTPException(400, "Hue Bridge not paired")
+            # One breath, then the bridge puts the light back itself.
+            ok = await set_hue_light_state(ip, username, req.light_id, {"alert": "select"})
+        elif req.ip:
+            ok = await _blink_govee(req.ip, req.mac)
+        else:
+            ok = await _blink_aidot(req.aidot)
+    finally:
+        _flashing.discard(key)
+    return {"success": ok} if ok else {"success": False, "reason": "it isn't answering"}
+
+
 @app.post("/api/identify")
 async def identify_device(req: FlashRequest):
     """Flash a device so the user can physically locate it.
@@ -6224,7 +6326,11 @@ async def identify_device(req: FlashRequest):
     Govee: there's no native identify, so blink the device on/off a few times
     (on/off is digital, unlike the slow color/brightness animation) and then
     restore its last-known state from ``device_state``. Runs inline; the call
-    returns once the blink sequence finishes (~4s)."""
+    returns once the blink sequence finishes (~4s).
+
+    ``quick`` is the room map's one short blink instead; see _flash_quick."""
+    if req.quick:
+        return await _flash_quick(req)
     if req.light_id:
         ip = config.get("hue_bridge_ip")
         username = config.get("hue_username")
@@ -6799,7 +6905,7 @@ async def _aidot_status_check() -> dict:
     """Read every AiDot light the Pi has a key for, alongside the Govee status
     check: a change made by the AiDot app, Alexa or Google shows on open pages,
     and a light that stops answering is logged once, then again when it's back."""
-    slugs = [s for s in _aidot_known() if _aidot_light(s)]
+    slugs = [s for s in _aidot_known() if _aidot_light(s) and f"aidot:{s}" not in _flashing]
     if not slugs:
         return {"read": 0, "changed": []}
     states = []

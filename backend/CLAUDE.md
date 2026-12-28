@@ -1660,6 +1660,17 @@ dependency; the new dependency is `cryptography`.
   to ON, so identifying an unused, switched-off light left it lit. Runs inline (~4s) using the existing `govee_lan_*` fire-and-forget
   helpers. The SKU→name table lives in `discovery.py` (`GOVEE_SKUS`); the frontend
   falls back to backend `device.name` when its small `GOVEE_SKU_NAMES` subset misses.
+- **`quick: true` (v3.80.0) is the room map's "Flash on tap"**: one short blink, and the
+  light ends where it started. It writes no record (`_flash_quick`). Hue gets
+  `alert: "select"` (one breath; checked on lights that were off, Philips and Innr: they
+  stay off). A Govee light and an AiDot light (`aidot` slug) switch off and back on, or
+  on and back off, by what the light ITSELF says; a light that doesn't answer isn't
+  touched (`success: false`, with a `reason`). Govee's return is read back and re-sent.
+  **A segmented Govee light that is on dips its level instead**: after an off/on the
+  Globe and Rope reported a different color than before, and segments can't be read back
+  to rule out damage. `_flashing` drops a second tap mid-blink (it would read the blink
+  as the light's own state) and makes the status checks skip that light. Refused while
+  a storm runs.
 
 ## Lightning settings: auto-persist + live-apply (v3.2.0)
 The frontend has no "Save Settings" button — `updateSetting` debounce-POSTs

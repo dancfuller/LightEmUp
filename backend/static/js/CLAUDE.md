@@ -1644,6 +1644,12 @@ The map was unusable crammed into the ~416px controls drawer (`ControlSurface`).
   strongest pair). Drag stores the cell, not the drawn offset. AiDot lights are
   placeable (`aidotLights` prop, with `_controlFn` = app's `controlAidot`), and
   every key in the file goes through `deviceKey`.
+- **Flash on tap (v3.80.0):** in Edit mode, touching a dot (or an Unplaced light's
+  button) blinks the real light once (`flashOnGrab` → `/api/identify` `quick`), at
+  press rather than release, so you know which light you hold before you drag it. A
+  segment's dot blinks its whole light. A phone sends touchstart AND an emulated
+  mousedown per tap, so each light has a 1.5s quiet time. The toolbar switch is
+  component state, on again whenever the map is remounted. View mode never flashes.
 - **Reachable from Assign Rooms too (v2.20.0):** each `RoomCard` in `room-assignment.js`
   has a collapsible "Map / Layout" subsection that mounts the same `RoomMap` (its
   "Open layout editor" launcher opens the full-window editor) — so you can arrange a

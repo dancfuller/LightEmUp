@@ -439,7 +439,8 @@ All endpoints are under `/api/`. Key groups:
   "Detecting that something ELSE changed a room" + "Govee verify-and-repair"
 - `/api/room-layouts` — floor plan / line layout CRUD (auto-saved from frontend)
 - `/api/nicknames` — device nickname CRUD
-- `/api/identify` — flash a device to locate it (Hue native `alert`; Govee on/off blink then restore)
+- `/api/identify` — flash a device to locate it (Hue native `alert`; Govee on/off blink then restore).
+  `quick: true` is one short blink, the room map's "Flash on tap" (v3.80.0)
 - `/api/favorites` — favorite colors (stored in config, synced across sessions)
 - `/api/favorite-lights` — GET/POST the ordered list of device keys pinned to the
   Favorites strip (config key `favorite_lights`). Whole-list replace; the array order
