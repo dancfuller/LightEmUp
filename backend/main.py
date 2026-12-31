@@ -2110,6 +2110,20 @@ def _build_palette_scene(room_name: str, palette: dict, brightness: int = 100,
 
     if not (hue or govee_whole or razer or cloud or aidot):
         return None
+    # Colors that stand for a WHITE (v3.81.0): dealt as their RGB so the dealer can
+    # tell them apart, then sent as a real color temperature.
+    whites = palette.get("kelvins") or {}
+    if whites:
+        for t in (*hue, *govee_whole, *aidot, *base_seeds, *(g for d in cloud for g in d.groups)):
+            k = whites.get((t.r, t.g, t.b))
+            if not k:
+                continue
+            if isinstance(t, SceneHueTarget):
+                t.color_temp, t.r, t.g, t.b = max(153, min(500, round(1_000_000 / k))), None, None, None
+            else:
+                t.color_temp_kelvin = k
+                if not isinstance(t, SceneCloudGroup):   # a group keeps its RGB for the UI
+                    t.r = t.g = t.b = None
     return SceneApplyRequest(room=room_name, brightness=brightness,
                              base_seeds=base_seeds, hue=hue, govee_whole=govee_whole,
                              razer=razer, cloud=cloud, aidot=aidot,
@@ -3542,7 +3556,9 @@ def _lightshow_save_segments(room_name: str):
         if not st or not st.get("colors"):
             continue
         saved[d["slug"]] = {"colors": {str(i): list(c) for i, c in st["colors"].items()},
-                            "brightness": int(st.get("brightness") or 100)}
+                            "brightness": int(st.get("brightness") or 100),
+                            **({"kelvins": {str(i): k for i, k in st["kelvins"].items()}}
+                               if st.get("kelvins") else {})}
         changed = True
     if changed:
         schedule_save()
@@ -3579,13 +3595,14 @@ async def _lightshow_restore_segments(room_name: str):
                                     colors=[list(colors.get(i, (0, 0, 0))) for i in range(d["count"])],
                                     label=d["label"]))
             continue
+        kelvins = {int(i): int(k) for i, k in (s.get("kelvins") or {}).items()}
         by_color: dict = {}
         for i in sorted(colors):
-            by_color.setdefault(colors[i], []).append(i)
+            by_color.setdefault((*colors[i], kelvins.get(i)), []).append(i)
         cloud.append(SceneCloudDevice(
             ip=d["ip"], sku=d["sku"], device_mac=d["mac"], label=d["label"],
             unit="panel" if d["sku"] == "H6061" else "segment",
-            groups=[SceneCloudGroup(segments=idx, r=c[0], g=c[1], b=c[2])
+            groups=[SceneCloudGroup(segments=idx, r=c[0], g=c[1], b=c[2], color_temp_kelvin=c[3])
                     for c, idx in by_color.items()]))
         mid = colors[sorted(colors)[len(colors) // 2]]
         seeds.append(SceneBaseSeed(ip=d["ip"], mac=d["mac"], r=mid[0], g=mid[1], b=mid[2],
@@ -8572,7 +8589,7 @@ async def control_govee_segments_multi(req: GoveeSegmentsMultiRequest):
 
     ok = await govee_v2_segments_color(api_key, req.sku, req.device_mac, segs, *rgb)
     for idx in segs:
-        segment_state.set_one(req.ip, idx, rgb[0], rgb[1], rgb[2])
+        segment_state.set_one(req.ip, idx, rgb[0], rgb[1], rgb[2], kelvin=req.color_temp_kelvin)
     persist_segments()
     return {"success": ok, "segments": len(segs), "protocol": "cloud_v2"}
 
@@ -8847,6 +8864,48 @@ def _aidot_scene_look(req: SceneApplyRequest) -> dict:
     return {}
 
 
+# Segmented lights whose segments keep a real white while a neighbor gets a color
+# (v3.81.0). Each checked by eye, 2026-12-31; add a SKU only after looking.
+GOVEE_NATIVE_WHITE_SKUS = {"H7065", "H7066", "H6061", "H70C1", "H61D3"}
+
+
+def _native_white_plan(req: SceneApplyRequest) -> dict:
+    """{ip: kelvin} for each segmented light whose white segments can be REAL white.
+
+    Govee's segment command takes only RGB, so a 2700K segment was an RGB mix, and
+    on the spotlights that looks nothing like the light's own 2700K. Its own white
+    is only a whole-light command: so set the whole light to the white first, then
+    color just the segments that have a color. With two different whites on one
+    light, the one on more segments is real and the other stays an RGB mix. A light
+    with a white calibration (`ct_rgb`) is matched in RGB on purpose, left alone."""
+    seeds = {s.ip for s in req.base_seeds}
+    out = {}
+    for d in req.cloud:
+        if d.sku not in GOVEE_NATIVE_WHITE_SKUS or d.ip not in seeds:
+            continue
+        n: dict = {}
+        for g in d.groups:
+            if g.color_temp_kelvin and ct_rgb_color(d.ip, g.color_temp_kelvin) is None:
+                n[g.color_temp_kelvin] = n.get(g.color_temp_kelvin, 0) + len(g.segments)
+        if n:
+            out[d.ip] = max(n, key=n.get)
+    return out
+
+
+async def _confirm_native_white(ip: str, kelvin: int, brightness: Optional[int]) -> bool:
+    """The white came by UDP, and no segment command will cover for a lost one."""
+    want = correct_kelvin(ip, kelvin)
+    for attempt in range(3):
+        st = await govee_lan_get_state(ip)
+        if st and st.get("on") and abs(int(st.get("color_temp") or 0) - want) <= 50:
+            return True
+        if attempt < 2:
+            await control_govee(GoveeCommandRequest(ip=ip, on=True, color_temp_kelvin=kelvin,
+                                                    brightness=brightness))
+            await asyncio.sleep(0.6)
+    return False
+
+
 async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False):
     room = req.room
     scope = req.scope or req.room
@@ -8881,6 +8940,7 @@ async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False)
 
     has_cloud = any(d.groups for d in req.cloud)
     cloud_group_count = sum(len(d.groups) for d in req.cloud)
+    native = _native_white_plan(req)
     # The base seeds are counted in the SAME total now: they no longer run as a
     # separate phase in front of everything else, so a separate counter would make
     # the progress bar jump between two totals.
@@ -8960,7 +9020,10 @@ async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False)
 
             async def seed(s: SceneBaseSeed):
                 try:
+                    white = native.get(s.ip)
                     await control_govee(GoveeCommandRequest(
+                        ip=s.ip, on=True, color_temp_kelvin=white, brightness=s.brightness)
+                        if white else GoveeCommandRequest(
                         ip=s.ip, r=s.r, g=s.g, b=s.b,
                         color_temp_kelvin=s.color_temp_kelvin, brightness=s.brightness))
                 except Exception as e:
@@ -8971,6 +9034,16 @@ async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False)
             await asyncio.gather(*(seed(s) for s in req.base_seeds))
             if has_cloud:
                 await asyncio.sleep(hold)
+            level = {s.ip: s.brightness for s in req.base_seeds}
+            for ip, k in list(native.items()):
+                try:
+                    ok = await _confirm_native_white(ip, k, level.get(ip))
+                except Exception:
+                    ok = False
+                if not ok:
+                    native.pop(ip)     # its whites go out as RGB, as they used to
+                    log.warning("Scene: %s didn't confirm its own %sK white; "
+                                "sending its white segments as RGB", ip, k)
 
         async def do_hue():
             sent = {}
@@ -9032,12 +9105,22 @@ async def _run_scene_apply(req: SceneApplyRequest, resume_current: bool = False)
             first = True
             for d in req.cloud:
                 for g in d.groups:
-                    if not first:
-                        await asyncio.sleep(SCENE_SEG_STAGGER_S)
-                    first = False
                     n = len(g.segments)
                     unit = d.unit or "segment"
                     label = f"{d.label or d.ip} · {n} {unit}{'' if n == 1 else 's'}"
+                    if g.color_temp_kelvin and native.get(d.ip) == g.color_temp_kelvin:
+                        # Already the light's own white, from the base (v3.81.0):
+                        # any segment command would turn it into an RGB mix.
+                        shown = kelvin_to_rgb(g.color_temp_kelvin)
+                        for i in g.segments:
+                            segment_state.set_one(d.ip, int(i), *shown, kelvin=g.color_temp_kelvin)
+                        persist_segments()
+                        await tick("applying", apply_total, label,
+                                   device=gv_key_for_ip(d.ip, d.device_mac))
+                        continue
+                    if not first:
+                        await asyncio.sleep(SCENE_SEG_STAGGER_S)
+                    first = False
                     try:
                         await control_govee_segments_multi(GoveeSegmentsMultiRequest(
                             ip=d.ip, sku=d.sku, device_mac=d.device_mac,
@@ -11542,14 +11625,20 @@ async def _ask_apply_palette(targets: list, palette: Optional[str] = None,
         # The model chooses the colors; WHERE each goes is the engine's job — the
         # same dealer a "My Colors" schedule uses, which keeps neighbors apart,
         # follows a line's physical order and runs colors along a segmented light.
-        parsed = []
+        parsed, kelvins = [], {}
         for c in colors:
             h = str(c).strip().lstrip("#")
+            white = re.fullmatch(r"(\d{4})[Kk]", h)
+            if white:                      # "2700K": a real white (v3.81.0)
+                k = max(2000, min(6500, int(white[1])))
+                parsed.append(tuple(kelvin_to_rgb(k)))
+                kelvins[parsed[-1]] = k
+                continue
             if len(h) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in h):
-                raise ask.AskError(f"{c!r} isn't a #RRGGBB color.")
+                raise ask.AskError(f"{c!r} isn't a #RRGGBB color or a white like 2700K.")
             parsed.append((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
         chosen = {"name": "My Colors", "category": "custom", "featured": False,
-                  "colors": parsed}
+                  "colors": parsed, "kelvins": kelvins}
     elif palette:
         chosen = palettes.by_name(palette) or next(
             (p for p in palettes.PALETTES if p["name"].lower() == palette.strip().lower()), None)
@@ -11948,7 +12037,13 @@ async def _ask_change_one_color(targets: list, color: str, brightness: Optional[
                         unit="panel" if seg["sku"] == "H6061" else "segment", groups=groups(changed)))
                 for p in payload.get("cloud") or []:
                     if gv_slug(p.get("device_mac")) == seg["slug"]:
+                        was = {i: g.get("color_temp_kelvin") for g in p.get("groups") or []
+                               for i in g.get("segments") or []}
                         p["groups"] = [g.model_dump(exclude_none=True) for g in groups(sorted(new))]
+                        for g in p["groups"]:     # a white it didn't touch stays a white
+                            ks = {was.get(i) if i not in changed else None for i in g["segments"]}
+                            if len(ks) == 1 and None not in ks:
+                                g["color_temp_kelvin"] = ks.pop()
                 for p in payload.get("base_seeds") or []:
                     if gv_slug(p.get("mac")) == seg["slug"]:
                         p["brightness"] = top

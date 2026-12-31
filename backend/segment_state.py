@@ -33,9 +33,15 @@ def set_bulk(ip: str, colors: list[tuple[int, int, int]], brightness: int = 100)
     }
 
 
-def set_one(ip: str, idx: int, r: int, g: int, b: int) -> None:
+def set_one(ip: str, idx: int, r: int, g: int, b: int, kelvin: int | None = None) -> None:
+    """`kelvin` marks a segment that was asked for a WHITE; its RGB is then only
+    the on-screen approximation (v3.81.0)."""
     e = _entry(ip)
     e["colors"][idx] = (r, g, b)
+    if kelvin:
+        e.setdefault("kelvins", {})[idx] = int(kelvin)
+    else:
+        (e.get("kelvins") or {}).pop(idx, None)
 
 
 def set_brightness(ip: str, brightness: int) -> bool:
@@ -62,6 +68,8 @@ def snapshot() -> dict:
             "colors": {str(i): list(c) for i, c in e["colors"].items()},
             "brightness": e["brightness"],
         }
+        if e.get("kelvins"):
+            out[ip]["kelvins"] = {str(i): k for i, k in e["kelvins"].items()}
     return out
 
 
@@ -81,3 +89,6 @@ def load(stored: dict) -> None:
             except (ValueError, TypeError):
                 continue
         _state[ip] = {"colors": colors, "brightness": e.get("brightness", 100)}
+        kelvins = {int(i): int(k) for i, k in (e.get("kelvins") or {}).items()}
+        if kelvins:
+            _state[ip]["kelvins"] = kelvins

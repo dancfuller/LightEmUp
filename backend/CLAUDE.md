@@ -1841,6 +1841,25 @@ for one room (or, for everything except `scene`, a zone).
   `trigger` resets `last_fired` so a retimed schedule isn't blocked by the old dedupe),
   `DELETE /api/schedules/{id}`, `GET/POST /api/location`.
 
+## A white segment is the light's own white (v3.81.0)
+Govee's segment command (`segmentedColorRgb`) takes only RGB; no segment color
+temperature exists in the API. So a 2700K segment beside a blue one was sent as
+255,167,87, and on the exterior 2-pack and 4-pack that looks nothing like the light's
+own 2700K. The light's own white is a whole-light command, but its segments KEEP it
+when a neighbor is then given a color (checked by eye on the H7065, 2026-12-31).
+- `_native_white_plan` (in `_run_scene_apply`, so every plan with a `color_temp_kelvin`
+  gets it): the base seed becomes the real white and no segment command goes to the
+  white segments. Two whites on one light: the one on more segments is real.
+- The base is one lossy UDP command and nothing covers for it, so it's read back and
+  re-sent (`_confirm_native_white`); a light that never confirms gets RGB whites as before.
+- Only for `GOVEE_NATIVE_WHITE_SKUS`, each looked at on 2026-12-31: both spotlight sets,
+  Hex, Globe, Rope. A light with a white calibration (`ct_rgb`) is matched in RGB on
+  purpose and is left alone, whatever its SKU.
+- `segment_state` remembers which segments are whites (`kelvins`), so a light show puts
+  the real white back. Its RGB for them is only for the screen.
+- Ask: a white in `colors` is "2700K", not #RRGGBB (`palette["kelvins"]` →
+  `_build_palette_scene`), for every light. `schedule_once` colors are still RGB only.
+
 ## Scene addressing: segments vs whole, per device (v3.18.0)
 **`config["govee_scene_address"]`** (`{ goveeSlug: "segments" | "whole" }`, additive) is
 **the** answer to "does a room scene paint this device per segment or as one color?",

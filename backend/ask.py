@@ -143,8 +143,10 @@ def build_tools(mode_keys: list) -> list:
               {"targets": _TARGETS, "palette": {"type": "string"},
                "category": {"type": "string"}, "preset": {"type": "string"},
                "colors": {"type": "array", "minItems": 1, "maxItems": 12,
-                          "items": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
-                          "description": "Colors as #RRGGBB, each one distinct."},
+                          "items": {"type": "string",
+                                    "pattern": "^(#[0-9A-Fa-f]{6}|[2-6][0-9]{3}K)$"},
+                          "description": "Each one distinct: a color as #RRGGBB, a white "
+                                         "as its temperature, like 2700K."},
                "lights": {"type": "array", "minItems": 1, "items": {"type": "string"},
                           "description": "Only these lights (exact names, in the target "
                                          "rooms); every other light keeps what it shows."},
@@ -275,6 +277,8 @@ sounds close.
 - "Alternating blue and white", "varying", "mixed", "a mix of", "every other light": \
 a STILL look whose lights are different colors. ONE apply_palette with those colors, \
 nothing more. Never a light show.
+- A white among colors ("blue and warm white") goes in colors as a temperature, never \
+#RRGGBB: warm or soft white or incandescent = 2700K, plain or cool white = 6500K.
 - A palette or "scene" on one or a few lights ("change the rope lights to a \
 different fall scene"): apply_palette with lights. A segmented light shows the \
 palette along its segments; the rest of the room stays as it is. "A different \
