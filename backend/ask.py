@@ -166,7 +166,7 @@ def build_tools(mode_keys: list) -> list:
                "confirmed": _CONFIRMED},
               ["targets", "color"]),
         _tool("start_light_show", "Start a light show in a room, or switch the mode of one "
-              "that's already running. Handles a room that's off by itself.",
+              "that's already running. ONLY when the person says \"light show\". Handles a room that's off by itself.",
               {"room": {"type": "string"},
                "mode": {"type": "string", "enum": list(mode_keys)}},
               ["room"]),
@@ -272,6 +272,9 @@ named, or two or three shades each when they say "reds" or "blues". Don't decide
 which light gets which — the hub places them so neighbors differ and segmented \
 lights run them along their segments. Prefer this over a palette whose name only \
 sounds close.
+- "Alternating blue and white", "varying", "mixed", "a mix of", "every other light": \
+a STILL look whose lights are different colors. ONE apply_palette with those colors, \
+nothing more. Never a light show.
 - A palette or "scene" on one or a few lights ("change the rope lights to a \
 different fall scene"): apply_palette with lights. A segmented light shows the \
 palette along its segments; the rest of the room stays as it is. "A different \
@@ -324,6 +327,9 @@ cancel_scheduled. Schedules that repeat are not something you can set up — say
 they're made in the Schedules tab.
 
 Light shows:
+- Start one ONLY when the person says the words "light show". Nothing else means one: \
+not "alternating", "varying", "changing" or "party", and not the name of a light show \
+mode. The hub refuses otherwise. Don't offer one either.
 - start_light_show defaults to mode "walk" and handles a room that is off (it puts up \
 warm whites first). Use it to switch the mode of a running show too.
 - Segmented Govee lights (marked "segmented" below) join light shows as ONE color
@@ -371,6 +377,8 @@ _COMMAND = re.compile(r"^\s*(?:(?:yes|ok(?:ay)?|hey|so|and|now|actually|please)[
                       r"(?:(?:can|could|would|will) you\s+)?(?:please\s+)?"
                       r"(change|set|make|turn|switch|put|go back|bring|dim|brighten|start|"
                       r"stop|apply|give|paint|light up)\b", re.I)
+# The only words that may START a light show (v3.80.1).
+_LIGHT_SHOW = re.compile(r"\blight[\s-]*shows?\b", re.I)
 # "Is there anything else you'd like?" is a sign-off, not a question that needs an answer.
 _CLOSER = re.compile(r"[^.!?]*\banything else\b[^.!?]*\?", re.I)
 _NUDGE = ("That was a request to change the lights, not a question about them. Carry it "
@@ -378,7 +386,8 @@ _NUDGE = ("That was a request to change the lights, not a question about them. C
 
 
 class _Convo:
-    __slots__ = ("messages", "at", "pending", "yes_now", "turn", "last_ran")
+    __slots__ = ("messages", "at", "pending", "yes_now", "turn", "last_ran",
+                 "show_asked")
 
     def __init__(self):
         self.messages: list = []
@@ -386,6 +395,7 @@ class _Convo:
         self.pending: dict = {}         # signature → (tool, args) of house-wide calls awaiting a yes
         self.yes_now = False            # this turn is a plain yes to Ask's own question
         self.turn = 0                   # which user turn this is; a yes must come LATER
+        self.show_asked = False         # the person said "light show" (see AskEngine.ask)
         self.last_ran: list = []        # tools that ran in the previous turn (for "never mind")
 
 
@@ -431,8 +441,10 @@ class AskEngine:
     def __init__(self, actions: dict, context: Callable[[], Awaitable[dict]],
                  get_key: Callable[[], Optional[str]],
                  usage_get: Callable[[], dict], usage_put: Callable[[dict], None],
-                 client_factory: Optional[Callable[[str], Any]] = None):
+                 client_factory: Optional[Callable[[str], Any]] = None,
+                 show_running: Callable[[Any], bool] = lambda room: False):
         self.actions = actions
+        self.show_running = show_running    # is a light show already on in this room?
         self.context = context
         self.get_key = get_key
         self.usage_get = usage_get
@@ -528,6 +540,9 @@ class AskEngine:
         # Anywhere in the reply, not just at its end: Haiku 5.5 often adds a note
         # after its question ("…go ahead? Everything else is already off.").
         convo.yes_now = bool(_YES.match(text)) and "?" in last_q
+        # Said now, or a moment ago and this answers Ask's question about it
+        # ("which room?" "the study").
+        convo.show_asked = bool(_LIGHT_SHOW.search(text)) or (convo.show_asked and "?" in last_q)
         # Every user turn is just the words, so the newest request looks exactly like
         # the earlier ones, and only the current state is ever sent.
         convo.messages.append({"role": "user", "content": text})
@@ -638,6 +653,14 @@ class AskEngine:
         fn = self.actions.get(name)
         if fn is None:
             return f"Unknown action {name}.", True
+        if name == "start_light_show" and not convo.show_asked \
+                and not self.show_running(args.get("room")):
+            # In code, not just the prompt (v3.80.1): "alternating blue and white"
+            # painted the look AND started the Alternate light show.
+            return ("Not started: a light show only starts when the person says \"light "
+                    "show\". Words like \"alternating\" mean a still look with different "
+                    "colors on different lights: apply_palette with colors. If you already "
+                    "did that, you're done. Don't mention light shows in your reply."), True
         if _is_house_wide(name, args):
             sig = _signature(name, args)
             # Confirmed only by a refusal from an EARLIER turn: in testing the model

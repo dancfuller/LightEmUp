@@ -11678,6 +11678,10 @@ async def paint(req: PaintRequest):
 
 async def _ask_start_light_show(room: str, mode: Optional[str] = None) -> str:
     room_name = _ask_room(room)
+    # A look applied a moment ago in the same request is still filling in, and its
+    # record is written only when it lands. Started now, the show would take the
+    # PREVIOUS look's colors and fight the new one for the lights (v3.80.1).
+    await _ask_wait_for_apply(room_name)
     key = (mode or "walk").strip().lower()
     if key not in lightshow.PATTERN_KEYS:
         raise ask.AskError(f"No light show mode {mode!r}.")
@@ -12525,6 +12529,13 @@ def _ask_usage_put(u: dict):
 # Anything that changes lights is snapshotted first, so "put it back" can undo it.
 ASK_NO_SNAPSHOT = {"put_back", "schedule_once", "cancel_scheduled"}
 
+def _ask_show_running(room) -> bool:
+    try:
+        return lightshow_running(_ask_room(room))
+    except ask.AskError:
+        return False
+
+
 ASK_ENGINE = ask.AskEngine(
     actions={k: (f if k in ASK_NO_SNAPSHOT else _ask_with_snapshot(k, f)) for k, f in {
         "set_power": _ask_set_power, "set_white": _ask_set_white,
@@ -12540,6 +12551,7 @@ ASK_ENGINE = ask.AskEngine(
     context=_ask_context,
     get_key=lambda: config.get("anthropic_api_key"),
     usage_get=_ask_usage_get, usage_put=_ask_usage_put,
+    show_running=_ask_show_running,
 )
 
 

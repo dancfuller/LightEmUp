@@ -2798,6 +2798,14 @@ the light-show rules for free, and it can't do anything the app can't.
   `ASK_WARM_WHITES` at 100% and the show starts when that apply completes
   (`SceneApplyRequest.animate`). Those four whites are bulb-true RGB for
   2200/2500/2700/3000K, the same method as the palette pass.
+- **A light show starts only on the words "light show" (v3.80.1), and the CODE enforces
+  it** (`_LIGHT_SHOW`, `convo.show_asked`): in this message, or the last one when this
+  answers Ask's question. Switching the mode of a running show is still allowed.
+  "Alternating", "varying" and the like mean a still look. 2026-12-31: "alternating
+  100% blue and warm white" on Exterior Front painted the look AND started the
+  Alternate show 0s later, before the look's record existed, so the show ran the
+  schedule's Christmas red and green at 15% over it. So `_ask_start_light_show` also
+  waits for a look still filling in (`_ask_wait_for_apply`).
 - **One color of a look: `change_one_color` (v3.79.0).** 2026-12-26: "the green at 20%
   but the red at the current brightness" got the Hue lights done one by one and "the
   segmented Hex, Globe and Rope lights can't be adjusted per color". They can; Ask had
